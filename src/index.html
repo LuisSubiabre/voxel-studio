@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-TzwCV9RwRLSFYKbujM56lQiJX5fNozHrr3XXJw0mL1U='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:">
+  <title>Voxel Studio</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "../node_modules/three/build/three.module.js",
+      "three/addons/": "../node_modules/three/examples/jsm/"
+    }
+  }
+  </script>
+</head>
+<body>
+  <div id="viewport"></div>
+
+  <button id="menu-btn" class="icon-btn floating" title="Menú"></button>
+
+  <nav id="toolbar" class="panel"></nav>
+
+  <div id="view-toggles" class="panel row">
+    <button id="btn-grid" class="icon-btn" title="Cuadrícula (G)"></button>
+    <button id="btn-render" class="icon-btn" title="Modo render: sombras (R)"></button>
+    <button id="btn-camera" class="icon-btn" title="Centrar cámara (C)"></button>
+  </div>
+
+  <aside id="side" class="panel">
+    <section>
+      <header><span>Color</span><span id="color-hex" class="muted"></span></header>
+      <div id="palette"></div>
+      <input type="color" id="color-input" tabindex="-1">
+    </section>
+    <section>
+      <header>
+        <span>Capas</span>
+        <span class="row tiny">
+          <button class="icon-btn sm" id="layer-add" title="Nueva capa"></button>
+          <button class="icon-btn sm" id="layer-dup" title="Duplicar capa"></button>
+          <button class="icon-btn sm" id="layer-merge" title="Fusionar con la de abajo"></button>
+          <button class="icon-btn sm" id="layer-up" title="Subir"></button>
+          <button class="icon-btn sm" id="layer-down" title="Bajar"></button>
+          <button class="icon-btn sm" id="layer-del" title="Eliminar capa"></button>
+        </span>
+      </header>
+      <ul id="layers"></ul>
+    </section>
+  </aside>
+
+  <footer id="status">
+    <span id="st-coords">—</span>
+    <span id="st-count"></span>
+    <span id="st-msg"></span>
+  </footer>
+
+  <dialog id="dialog"><form method="dialog" id="dialog-form"></form></dialog>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>
