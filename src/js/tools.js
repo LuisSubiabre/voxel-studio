@@ -1,6 +1,9 @@
 // Editing tools and pointer interaction.
+import { SelectionManager, pack } from './selection.js';
 
 export const TOOLS = [
+  { id: 'select', name: 'Seleccionar', key: 'S', hint: 'Arrastra un rectángulo o haz clic en un vóxel · Shift: añadir · Ctrl: quitar' },
+  { id: 'wand', name: 'Varita mágica', key: 'W', hint: 'Clic: selecciona los vóxeles conectados del mismo color · Shift: añadir · Ctrl: quitar' },
   { id: 'pencil', name: 'Lápiz', key: 'B', hint: 'Clic: añadir · Shift: borrar · Alt: cuentagotas' },
   { id: 'erase', name: 'Borrar', key: 'E', hint: 'Clic y arrastra para borrar en un plano' },
   { id: 'paint', name: 'Pintar', key: 'P', hint: 'Recolorea vóxeles de la capa activa' },
@@ -81,7 +84,10 @@ export class Editor {
     this.prevTool = 'pencil';
     this.color = 11;
     this.mirror = { x: false, y: false, z: false };
+    this.brushSize = 1; // footprint (n×n square on the working plane)
+    this.brushTools = new Set(['pencil', 'erase']); // tools that use brushSize
     this.state = null;
+    this.sel = new SelectionManager(this);
     this.mods = { shift: false, alt: false };
     this.lastPointer = null;
     this.onColorPicked = () => {};
@@ -99,11 +105,15 @@ export class Editor {
 
   setModel(model) {
     this.cancel();
+    if (this.sel && this.sel.float) this.sel.commit();
     this.model = model;
+    if (this.sel) this.sel.reset();
   }
 
   setTool(id) {
     this.cancel();
+    if (id === 'picker') this.sel.commit();
+    else if (id !== 'select' && id !== 'wand') this.sel.clear();
     if (id === 'picker' && this.tool !== 'picker') this.prevTool = this.tool;
     this.tool = id;
     this.onToolChange(id);
@@ -136,6 +146,26 @@ export class Editor {
     const ys = this.mirror.y && sy - 1 - y !== y ? [y, sy - 1 - y] : [y];
     const zs = this.mirror.z && sz - 1 - z !== z ? [z, sz - 1 - z] : [z];
     for (const a of xs) for (const b of ys) for (const c of zs) this.model.setVoxel(a, b, c, v);
+  }
+
+  // Cells covered by the brush around c, on the plane perpendicular to `axis`.
+  brushCells(c, axis, n = this.brushSize) {
+    if (n <= 1) return [c];
+    const lo = -Math.floor((n - 1) / 2);
+    const u = (axis + 1) % 3, v = (axis + 2) % 3;
+    const out = [];
+    for (let i = lo; i < lo + n; i++)
+      for (let j = lo; j < lo + n; j++) {
+        const q = [...c];
+        q[u] += i;
+        q[v] += j;
+        out.push(q);
+      }
+    return out;
+  }
+
+  stroke(c, axis, v) {
+    for (const q of this.brushCells(c, axis)) this.apply(...q, v);
   }
 
   clampCell(c) {
@@ -174,7 +204,9 @@ export class Editor {
     const adjacent = (tool === 'pencil' || tool === 'box' || tool === 'line') && !erase;
     let cell = this.target(hit, adjacent);
     if (!cell && erase && hit && hit.floor && tool !== 'erase') cell = [hit.cell[0], 0, hit.cell[2]];
-    this.view.setHover(cell, erase);
+    const brushed = this.brushTools.has(tool);
+    this.view.canvas.style.cursor = tool === 'wand' && cell ? 'pointer' : '';
+    this.view.setHover(cell, erase, brushed ? this.brushSize : 1, hit ? axisOf(hit.normal) : 1);
     this.onHoverCell(cell);
     return { ray, hit };
   }
@@ -191,6 +223,12 @@ export class Editor {
       return;
     }
 
+    // transform gizmo handles take priority while there is a selection
+    if (this.sel.active && !e.altKey) {
+      const g = this.view.pickGizmo(e.clientX, e.clientY);
+      if (g) return this.gizmoDown(e, g);
+    }
+
     const ray = this.view.getRay(e.clientX, e.clientY);
     const hit = raycast(this.model, ray.o, ray.d);
     const { tool, erase } = this.effective();
@@ -203,6 +241,8 @@ export class Editor {
       }
       return;
     }
+    if (tool === 'select' || tool === 'wand') return this.selectDown(e, ray, hit);
+    this.sel.commit(); // any other edit fixes a floating selection first
     if (!this.canEdit()) return;
     this.view.canvas.setPointerCapture(e.pointerId);
     const M = this.model;
@@ -210,15 +250,16 @@ export class Editor {
     if (tool === 'pencil') {
       const c = this.target(hit, true);
       if (!c) return;
+      const axis = axisOf(hit.normal);
       M.begin();
-      this.apply(...c, this.color);
-      this.state = { kind: 'pencil', axis: axisOf(hit.normal), val: c[axisOf(hit.normal)], last: c };
+      this.stroke(c, axis, this.color);
+      this.state = { kind: 'pencil', axis, val: c[axis], last: c };
     } else if (tool === 'erase') {
       const c = this.target(hit, false);
       if (!c) return;
-      M.begin();
-      this.apply(...c, 0);
       const axis = axisOf(hit.normal);
+      M.begin();
+      this.stroke(c, axis, 0);
       this.state = { kind: 'erase', axis, val: c[axis], last: c };
     } else if (tool === 'paint') {
       M.begin();
@@ -245,18 +286,127 @@ export class Editor {
     this.view.setHover(null);
   }
 
+  // Select: drag a screen rectangle (or click a voxel). Wand: click a voxel.
+  // Shift adds to the selection, Ctrl/Cmd removes from it.
+  selectDown(e, ray, hit) {
+    const mode = e.shiftKey ? 'add' : (e.ctrlKey || e.metaKey) ? 'sub' : 'replace';
+    const onVoxel = hit && !hit.floor && this.model.layer.get(...hit.cell) ? hit.cell : null;
+    if (this.tool === 'wand') {
+      if (onVoxel) this.sel.wand(onVoxel, mode);
+      else if (mode === 'replace') this.sel.clear();
+      if (!onVoxel && hit && !hit.floor) this.onMessage('Ese vóxel no es de la capa activa');
+      return;
+    }
+    this.view.canvas.setPointerCapture(e.pointerId);
+    this.state = { kind: 'marquee', x0: e.clientX, y0: e.clientY, x1: e.clientX, y1: e.clientY, mode, onVoxel };
+    this.view.setHover(null);
+  }
+
+  finishMarquee(s) {
+    this.state = null;
+    this.view.showMarquee(null);
+    const w = Math.abs(s.x1 - s.x0), h = Math.abs(s.y1 - s.y0);
+    if (w < 4 && h < 4) { // a click
+      if (s.onVoxel) this.sel.setCells([pack(...s.onVoxel)], s.mode);
+      else if (s.mode === 'replace') this.sel.clear();
+      return;
+    }
+    const rect = { left: Math.min(s.x0, s.x1), top: Math.min(s.y0, s.y1), right: Math.max(s.x0, s.x1), bottom: Math.max(s.y0, s.y1) };
+    const n = this.sel.setCells(this.view.cellsInRect(this.model.layer, rect), s.mode);
+    if (!n && s.mode === 'replace') this.onMessage('No hay vóxeles de la capa activa en ese rectángulo');
+  }
+
+  // ---- gizmo ------------------------------------------------------------
+  // Parameter along the axis line through P closest to the mouse ray.
+  axisParam({ o, d }, P, axis) {
+    const w = [o[0] - P[0], o[1] - P[1], o[2] - P[2]];
+    const b = d[axis], dd = d[0] * w[0] + d[1] * w[1] + d[2] * w[2];
+    const denom = 1 - b * b;
+    if (denom < 1e-4) return null;
+    return (w[axis] - b * dd) / denom;
+  }
+
+  // Angle of the mouse on the plane through P perpendicular to the axis.
+  ringAngle({ o, d }, P, axis) {
+    if (Math.abs(d[axis]) < 1e-3) return null;
+    const t = (P[axis] - o[axis]) / d[axis];
+    const u = (axis + 1) % 3, v = (axis + 2) % 3;
+    return Math.atan2(o[v] + d[v] * t - P[v], o[u] + d[u] * t - P[u]);
+  }
+
+  gizmoDown(e, g) {
+    if (!this.sel.lift()) return;
+    this.view.canvas.setPointerCapture(e.pointerId);
+    const ray = this.view.getRay(e.clientX, e.clientY);
+    const P = this.view.gizmoCenter();
+    this.view.highlightGizmo(g);
+    this.view.setHover(null);
+    if (g.type === 'move') {
+      const t0 = this.axisParam(ray, P, g.axis);
+      this.state = { kind: 'gizmo-move', axis: g.axis, P, t0: t0 ?? 0, start: [...this.sel.float.origin] };
+    } else {
+      this.state = { kind: 'gizmo-rot', axis: g.axis, P, last: this.ringAngle(ray, P, g.axis), acc: 0, travel: 0, turns: 0 };
+    }
+  }
+
+  gizmoMove(s, ray) {
+    if (s.kind === 'gizmo-move') {
+      const t = this.axisParam(ray, s.P, s.axis);
+      if (t === null) return;
+      const o = [...s.start];
+      o[s.axis] += Math.round(t - s.t0);
+      this.sel.moveTo(o);
+      return;
+    }
+    const a = this.ringAngle(ray, s.P, s.axis);
+    if (a === null) return;
+    if (s.last === null) { s.last = a; return; }
+    let d = a - s.last;
+    if (d > Math.PI) d -= Math.PI * 2;
+    if (d < -Math.PI) d += Math.PI * 2;
+    s.last = a;
+    s.acc += d;
+    s.travel += Math.abs(d);
+    while (s.acc > Math.PI / 4) { this.sel.rotate(s.axis, 1); s.acc -= Math.PI / 2; s.turns++; }
+    while (s.acc < -Math.PI / 4) { this.sel.rotate(s.axis, -1); s.acc += Math.PI / 2; s.turns++; }
+  }
+
+  gizmoUp(s) {
+    this.state = null;
+    this.view.highlightGizmo(null);
+  }
+
   move(e) {
     this.lastPointer = e;
     if (!this.model) return;
     const s = this.state;
-    if (!s) { this.hoverAt(e); return; }
+    if (!s) {
+      if (this.sel.active) {
+        const g = this.view.pickGizmo(e.clientX, e.clientY);
+        this.view.highlightGizmo(g);
+        if (g) {
+          this.view.canvas.style.cursor = 'grab';
+          this.view.setHover(null);
+          this.onHoverCell(null);
+          return;
+        }
+      }
+      this.hoverAt(e);
+      return;
+    }
     const ray = this.view.getRay(e.clientX, e.clientY);
 
-    if (s.kind === 'pencil' || s.kind === 'erase') {
+    if (s.kind === 'gizmo-move' || s.kind === 'gizmo-rot') {
+      this.gizmoMove(s, ray);
+    } else if (s.kind === 'marquee') {
+      s.x1 = e.clientX;
+      s.y1 = e.clientY;
+      this.view.showMarquee(s);
+    } else if (s.kind === 'pencil' || s.kind === 'erase') {
       const c = this.planeCell(ray, s.axis, s.val);
       if (!c || same(c, s.last)) return;
       const v = s.kind === 'pencil' ? this.color : 0;
-      for (const p of line3d(s.last, c)) this.apply(...p, v);
+      for (const p of line3d(s.last, c)) this.stroke(p, s.axis, v);
       s.last = c;
       this.onHoverCell(c);
     } else if (s.kind === 'paint') {
@@ -284,7 +434,11 @@ export class Editor {
     if (e.button !== 0) return;
     const s = this.state;
     if (!s) return;
-    if (s.kind === 'pencil' || s.kind === 'erase' || s.kind === 'paint') {
+    if (s.kind === 'gizmo-move' || s.kind === 'gizmo-rot') {
+      this.gizmoUp(s);
+    } else if (s.kind === 'marquee') {
+      this.finishMarquee(s);
+    } else if (s.kind === 'pencil' || s.kind === 'erase' || s.kind === 'paint') {
       this.model.end();
       this.state = null;
     } else if (s.kind === 'box-rect') {
@@ -304,6 +458,8 @@ export class Editor {
     const s = this.state;
     if (!s) return;
     if (s.kind === 'pencil' || s.kind === 'erase' || s.kind === 'paint') this.model.end();
+    if (s.kind === 'gizmo-move' || s.kind === 'gizmo-rot') this.view.highlightGizmo(null);
+    if (s.kind === 'marquee') this.view.showMarquee(null);
     this.state = null;
     this.view.showBox(null);
     this.view.showCells(null);
@@ -314,7 +470,10 @@ export class Editor {
   paintAt(hit) {
     if (!hit || hit.floor) return;
     const L = this.model.layer;
-    if (L.get(...hit.cell)) this.apply(...hit.cell, this.color);
+    const n = this.brushTools.has('paint') ? this.brushSize : 1;
+    for (const q of this.brushCells(hit.cell, axisOf(hit.normal), n)) {
+      if (this.model.inBounds(...q) && L.get(...q)) this.apply(...q, this.color);
+    }
   }
 
   boxBounds() {

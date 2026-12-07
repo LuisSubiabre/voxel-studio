@@ -197,3 +197,97 @@ dialog kbd {
   color: var(--text);
 }
 dialog .help { display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; color: var(--muted); }
+
+/* ---- easy mode ---------------------------------------------------------- */
+.vsep { width: 1px; height: 20px; background: var(--line); margin: 0 4px; }
+
+.text-btn {
+  height: 34px;
+  padding: 0 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.text-btn:hover { background: var(--hover); }
+.text-btn.active { background: var(--accent-bg); color: var(--accent); }
+.text-btn:disabled { opacity: 0.35; cursor: default; background: transparent; }
+.text-btn svg { width: 18px; height: 18px; stroke: currentColor; fill: none; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.text-btn.big { height: 42px; padding: 0 14px; font-size: 13px; }
+
+#easy-bar {
+  display: none;
+  bottom: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 5px;
+  gap: 4px;
+}
+body.easy #easy-bar, body.brush-tool #easy-bar { display: flex; }
+body.easy #status, body.brush-tool #status { bottom: 74px; }
+/* templates are an easy-mode feature */
+body:not(.easy) #easy-bar .easy-only { display: none; }
+#easy-bar .label { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; padding: 0 4px 0 6px; }
+.brush-btn {
+  width: 42px;
+  height: 42px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  cursor: pointer;
+}
+.brush-btn:hover { background: var(--hover); }
+.brush-btn.active { background: var(--accent-bg); }
+.brush-btn i { display: block; background: var(--text); border-radius: 2px; }
+.brush-btn.active i { background: var(--accent); }
+
+/* template picker */
+.templates { display: grid; grid-template-columns: repeat(3, 132px); gap: 10px; }
+.templates button {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 6px 10px;
+  border-radius: 12px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+}
+.templates button:hover { border-color: var(--accent); background: var(--accent-bg); }
+.templates img { width: 112px; height: 112px; }
+.templates .blank-thumb { width: 112px; height: 112px; display: grid; place-items: center; color: var(--muted); font-size: 34px; font-weight: 300; }
+dialog p.sub { margin: -8px 0 14px; color: var(--muted); }
+
+/* ---- selection bar -------------------------------------------------------- */
+#sel-bar {
+  display: none;
+  top: 58px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 4px;
+  gap: 2px;
+  border-color: rgba(255, 209, 102, 0.35);
+}
+body.has-sel #sel-bar { display: flex; }
+#sel-bar .label { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; padding: 0 4px 0 8px; }
+#sel-bar .text-btn { height: 30px; padding: 0 9px; }
+#sel-bar .axis-btn { padding: 0 8px; gap: 4px; }
+#sel-bar .axis-btn svg { width: 15px; height: 15px; }
+#sel-done { color: #ffd166; }
+
+.marquee {
+  position: fixed;
+  display: none;
+  border: 1px dashed #ffd166;
+  background: rgba(255, 209, 102, 0.08);
+  pointer-events: none;
+  z-index: 5;
+}

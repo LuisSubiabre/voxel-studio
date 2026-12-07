@@ -141,6 +141,7 @@ export class Model {
     this.listeners = {};
     this._rec = null;
     this._recLayer = null;
+    this.floating = null; // Layer holding a lifted selection while it is moved
   }
 
   on(evt, cb) { (this.listeners[evt] ||= []).push(cb); }
@@ -155,7 +156,16 @@ export class Model {
     return x >= 0 && y >= 0 && z >= 0 && x < sx && y < sy && z < sz;
   }
 
+  // All layers that render, including the floating selection on top.
+  get renderLayers() {
+    return this.floating ? [...this.layers, this.floating] : this.layers;
+  }
+
   getComposite(x, y, z) {
+    if (this.floating) {
+      const f = this.floating.get(x, y, z);
+      if (f) return f;
+    }
     for (let i = this.layers.length - 1; i >= 0; i--) {
       const L = this.layers[i];
       if (!L.visible) continue;
@@ -205,7 +215,7 @@ export class Model {
   }
 
   markAllDirty(extraKeys) {
-    for (const L of this.layers) for (const k of L.chunks.keys()) this.dirty.add(k);
+    for (const L of this.renderLayers) for (const k of L.chunks.keys()) this.dirty.add(k);
     if (extraKeys) for (const k of extraKeys) this.dirty.add(k);
     this.emit('remesh');
   }
@@ -246,6 +256,23 @@ export class Model {
     this.emit('change');
     return true;
   }
+
+  // Revert the open recording without adding a history entry.
+  abort() {
+    const rec = this._rec, L = this._recLayer;
+    this._rec = null;
+    this._recLayer = null;
+    if (!rec) return;
+    for (let i = rec.n - 1; i >= 0; i--) {
+      const p = rec.pos[i];
+      const x = p & 511, y = (p >> 9) & 511, z = (p >> 18) & 511;
+      L.set(x, y, z, rec.old[i]);
+      this.markDirty(x, y, z);
+    }
+    this.emit('change');
+  }
+
+  get recording() { return !!this._rec; }
 
   undo() { if (this.history.undo()) this.emit('change'); }
   redo() { if (this.history.redo()) this.emit('change'); }

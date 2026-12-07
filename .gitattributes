@@ -1,0 +1,2 @@
+# index.html carries a CSP hash of its inline import map: keep line endings stable.
+* text=auto eol=lf

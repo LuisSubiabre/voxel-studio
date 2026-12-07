@@ -64,6 +64,31 @@ export class View {
     this.previewEdges.renderOrder = 11;
     this.group.add(this.previewEdges);
 
+    this.selectionBox = new THREE.LineSegments(
+      new THREE.EdgesGeometry(new THREE.BoxGeometry(1, 1, 1)),
+      new THREE.LineBasicMaterial({ color: 0xffd166, transparent: true, opacity: 0.35, depthTest: false })
+    );
+    this.selectionBox.visible = false;
+    this.selectionBox.renderOrder = 12;
+    this.group.add(this.selectionBox);
+
+    this.buildGizmo();
+
+    this.marquee = document.createElement('div');
+    this.marquee.className = 'marquee';
+    document.body.appendChild(this.marquee);
+
+    this.maxSel = 60000;
+    this.selCells = new THREE.InstancedMesh(
+      new THREE.BoxGeometry(1.04, 1.04, 1.04),
+      new THREE.MeshBasicMaterial({ color: 0xffd166, transparent: true, opacity: 0.22, depthWrite: false }),
+      this.maxSel
+    );
+    this.selCells.count = 0;
+    this.selCells.frustumCulled = false;
+    this.selCells.renderOrder = 8;
+    this.group.add(this.selCells);
+
     this.maxCells = 2048;
     this.previewCells = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), this.previewMat, this.maxCells);
     this.previewCells.count = 0;
@@ -226,14 +251,182 @@ export class View {
     return { o: [o.x, o.y, o.z], d: [d.x, d.y, d.z] };
   }
 
-  setHover(cell, erase = false) {
+  // size: brush width (n×n on the plane perpendicular to axis)
+  setHover(cell, erase = false, size = 1, axis = 1) {
     if (!cell) { if (this.hover.visible) { this.hover.visible = false; this.invalidate(); } return; }
     this.hover.visible = true;
     this.hover.material.color.setHex(erase ? 0xff6b6b : 0xffffff);
-    this.hover.position.set(cell[0] + 0.5, cell[1] + 0.5, cell[2] + 0.5);
+    const scale = [size, size, size];
+    scale[axis] = 1;
+    const shift = size > 1 ? (-Math.floor((size - 1) / 2) + (size - 1) / 2) : 0;
+    const pos = cell.map((v, a) => v + 0.5 + (a === axis ? 0 : shift));
+    this.hover.scale.set(...scale);
+    this.hover.position.set(...pos);
     this.invalidate();
   }
 
+  showSelection(min, max) {
+    const s = this.selectionBox;
+    s.visible = !!min;
+    this.gizmo.visible = !!min;
+    if (min) {
+      const sz = [0, 1, 2].map((a) => max[a] - min[a] + 1);
+      s.scale.set(sz[0] + 0.06, sz[1] + 0.06, sz[2] + 0.06);
+      s.position.set(min[0] + sz[0] / 2, min[1] + sz[1] / 2, min[2] + sz[2] / 2);
+      this.gizmo.position.copy(s.position);
+    }
+    this.invalidate();
+  }
+
+  // cells: array of [x,y,z] to tint as selected (or null)
+  showSelectedCells(cells) {
+    const m = new THREE.Matrix4();
+    const n = Math.min(cells ? cells.length : 0, this.maxSel);
+    for (let i = 0; i < n; i++) {
+      const c = cells[i];
+      m.makeTranslation(c[0] + 0.5, c[1] + 0.5, c[2] + 0.5);
+      this.selCells.setMatrixAt(i, m);
+    }
+    this.selCells.count = n;
+    this.selCells.instanceMatrix.needsUpdate = true;
+    this.invalidate();
+  }
+
+  // s: {x0,y0,x1,y1} in client pixels, or null to hide
+  showMarquee(s) {
+    const el = this.marquee;
+    if (!s) { el.style.display = 'none'; return; }
+    Object.assign(el.style, {
+      display: 'block',
+      left: Math.min(s.x0, s.x1) + 'px',
+      top: Math.min(s.y0, s.y1) + 'px',
+      width: Math.abs(s.x1 - s.x0) + 'px',
+      height: Math.abs(s.y1 - s.y0) + 'px'
+    });
+  }
+
+  // Packed cells of `layer` whose centers project inside rect (client pixels).
+  // Selects through the model, like an x-ray box select.
+  cellsInRect(layer, rect) {
+    this.camera.updateMatrixWorld();
+    this.group.updateMatrixWorld();
+    const m = new THREE.Matrix4()
+      .multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse)
+      .multiply(this.group.matrixWorld);
+    const e = m.elements;
+    const r = this.canvas.getBoundingClientRect();
+    const out = [];
+    layer.forEach((x, y, z) => {
+      const px = x + 0.5, py = y + 0.5, pz = z + 0.5;
+      const w = e[3] * px + e[7] * py + e[11] * pz + e[15];
+      if (w <= 0) return;
+      const nx = (e[0] * px + e[4] * py + e[8] * pz + e[12]) / w;
+      const ny = (e[1] * px + e[5] * py + e[9] * pz + e[13]) / w;
+      const sx = r.left + ((nx + 1) / 2) * r.width;
+      const sy = r.top + ((1 - ny) / 2) * r.height;
+      if (sx >= rect.left && sx <= rect.right && sy >= rect.top && sy <= rect.bottom) out.push(x | (y << 9) | (z << 18));
+    });
+    return out;
+  }
+
+  // ---- transform gizmo: arrows move along an axis, rings rotate around it ------
+  buildGizmo() {
+    const COLORS = [0xff5c6c, 0x7ee081, 0x6fa8ff];
+    this.gizmo = new THREE.Group();
+    this.gizmo.visible = false;
+    this.gizmoParts = []; // {mesh, handle:{type, axis}, mat, color}
+    this.gizmoPick = [];
+    const mat = (color) => new THREE.MeshBasicMaterial({ color, depthTest: false, depthWrite: false, transparent: true, opacity: 0.95 });
+    const pickMat = new THREE.MeshBasicMaterial({ visible: false });
+    // orient a +Y-built object along axis a
+    const orient = (obj, a) => {
+      if (a === 0) obj.rotation.z = -Math.PI / 2;
+      if (a === 2) obj.rotation.x = Math.PI / 2;
+    };
+
+    for (let a = 0; a < 3; a++) {
+      // arrow (built along +Y, then oriented)
+      const arrow = new THREE.Group();
+      const m = mat(COLORS[a]);
+      const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.011, 0.86, 8), m);
+      shaft.position.y = 0.55;
+      const head = new THREE.Mesh(new THREE.ConeGeometry(0.045, 0.16, 14), m);
+      head.position.y = 1.06;
+      // pick area starts away from the center so clicks there reach the model
+      const pick = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.12, 0.9, 8), pickMat);
+      pick.position.y = 0.72;
+      arrow.add(shaft, head, pick);
+      orient(arrow, a);
+      this.gizmo.add(arrow);
+      const handle = { type: 'move', axis: a };
+      pick.userData.handle = handle;
+      this.gizmoPick.push(pick);
+      this.gizmoParts.push({ handle, mat: m, color: COLORS[a] });
+
+      // ring (torus lies in XY, i.e. around Z; rotate to the axis)
+      const rm = mat(COLORS[a]);
+      rm.opacity = 0.6;
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(0.7, 0.006, 6, 96), rm);
+      const ringPick = new THREE.Mesh(new THREE.TorusGeometry(0.7, 0.05, 6, 48), pickMat);
+      for (const r of [ring, ringPick]) {
+        if (a === 0) r.rotation.y = Math.PI / 2;
+        if (a === 1) r.rotation.x = Math.PI / 2;
+        this.gizmo.add(r);
+      }
+      const rhandle = { type: 'rotate', axis: a };
+      ringPick.userData.handle = rhandle;
+      this.gizmoPick.push(ringPick);
+      this.gizmoParts.push({ handle: rhandle, mat: rm, color: COLORS[a] });
+    }
+    const center = new THREE.Mesh(new THREE.SphereGeometry(0.035, 12, 8), mat(0xffd166));
+    this.gizmo.add(center);
+    this.gizmo.traverse((o) => { o.renderOrder = 30; });
+    this.group.add(this.gizmo);
+  }
+
+  // Keep the gizmo the same size on screen.
+  sizeGizmo() {
+    if (!this.gizmo.visible) return;
+    const p = new THREE.Vector3();
+    this.gizmo.parent.updateMatrixWorld();
+    this.gizmo.getWorldPosition(p);
+    this.gizmo.scale.setScalar(p.distanceTo(this.camera.position) * 0.11);
+    this.gizmo.updateMatrixWorld(true);
+  }
+
+  // Returns {type:'move'|'rotate', axis} under the pointer, or null.
+  pickGizmo(clientX, clientY) {
+    if (!this.gizmo.visible) return null;
+    this.getRay(clientX, clientY); // sets up this.raycaster
+    this.sizeGizmo();
+    // rings seen edge-on cross the center and are hard to use: ignore them
+    const center = new THREE.Vector3();
+    this.gizmo.getWorldPosition(center);
+    const view = center.sub(this.camera.position).normalize().toArray();
+    const hits = this.raycaster.intersectObjects(this.gizmoPick, false).filter((h) => {
+      const g = h.object.userData.handle;
+      return g.type !== 'rotate' || Math.abs(view[g.axis]) > 0.3;
+    });
+    if (!hits.length) return null;
+    // prefer arrows over rings when both are hit
+    const arrow = hits.find((h) => h.object.userData.handle.type === 'move');
+    return (arrow || hits[0]).object.userData.handle;
+  }
+
+  highlightGizmo(handle) {
+    for (const p of this.gizmoParts) {
+      const on = handle && p.handle.type === handle.type && p.handle.axis === handle.axis;
+      p.mat.color.setHex(on ? 0xffffff : p.color);
+    }
+    this.invalidate();
+  }
+
+  gizmoCenter() {
+    const p = this.gizmo.position;
+    return [p.x, p.y, p.z];
+  }
+
+  // erase: false (add, blue) · true (remove, red) · 'select' (yellow)
   showBox(min, max, erase = false) {
     if (!min) {
       this.previewBox.visible = this.previewEdges.visible = false;
@@ -246,7 +439,7 @@ export class View {
       o.scale.set(sx + 0.02, sy + 0.02, sz + 0.02);
       o.position.set(min[0] + sx / 2, min[1] + sy / 2, min[2] + sz / 2);
     }
-    this.previewMat.color.setHex(erase ? 0xff6b6b : 0x8fa8ff);
+    this.previewMat.color.setHex(erase === 'select' ? 0xffd166 : erase ? 0xff6b6b : 0x8fa8ff);
     this.invalidate();
   }
 
@@ -302,6 +495,7 @@ export class View {
     const moved = this.controls.update();
     if (changed || moved || this.needsRender) {
       this.needsRender = false;
+      this.sizeGizmo();
       this.renderer.render(this.scene, this.camera);
     }
   }
@@ -314,16 +508,24 @@ export class View {
   _withCleanScene(fn) {
     const saved = {
       helpers: this.helpers.visible, hover: this.hover.visible, box: this.previewBox.visible,
-      edges: this.previewEdges.visible, cells: this.previewCells.count,
+      edges: this.previewEdges.visible, cells: this.previewCells.count, sel: this.selectionBox.visible,
       mirrors: this.mirrorPlanes.map((p) => p.visible), bg: this.scene.background
     };
     this.helpers.visible = this.hover.visible = this.previewBox.visible = this.previewEdges.visible = false;
+    this.selectionBox.visible = false;
+    const selCount = this.selCells.count;
+    this.selCells.count = 0;
+    const gizmoWas = this.gizmo.visible;
+    this.gizmo.visible = false;
     this.previewCells.count = 0;
     this.mirrorPlanes.forEach((p) => (p.visible = false));
     try { return fn(); } finally {
       this.helpers.visible = saved.helpers; this.hover.visible = saved.hover;
       this.previewBox.visible = saved.box; this.previewEdges.visible = saved.edges;
       this.previewCells.count = saved.cells;
+      this.selectionBox.visible = saved.sel;
+      this.gizmo.visible = gizmoWas;
+      this.selCells.count = selCount;
       this.mirrorPlanes.forEach((p, i) => (p.visible = saved.mirrors[i]));
       this.scene.background = saved.bg;
       this.invalidate();

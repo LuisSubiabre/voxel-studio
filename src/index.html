@@ -25,6 +25,35 @@
     <button id="btn-grid" class="icon-btn" title="Cuadrícula (G)"></button>
     <button id="btn-render" class="icon-btn" title="Modo render: sombras (R)"></button>
     <button id="btn-camera" class="icon-btn" title="Centrar cámara (C)"></button>
+    <span class="vsep"></span>
+    <button id="btn-easy" class="text-btn" title="Modo fácil: plantillas, pincel grande y simetría">Fácil</button>
+  </div>
+
+  <div id="sel-bar" class="panel row">
+    <span class="label">Rotar</span>
+    <button class="text-btn axis-btn" data-rot="0" title="Rotar 90° en X"></button>
+    <button class="text-btn axis-btn" data-rot="1" title="Rotar 90° en Y"></button>
+    <button class="text-btn axis-btn" data-rot="2" title="Rotar 90° en Z"></button>
+    <span class="vsep"></span>
+    <span class="label">Voltear</span>
+    <button class="text-btn axis-btn" data-flip="0" title="Voltear en X"></button>
+    <button class="text-btn axis-btn" data-flip="1" title="Voltear en Y"></button>
+    <button class="text-btn axis-btn" data-flip="2" title="Voltear en Z"></button>
+    <span class="vsep"></span>
+    <button id="sel-dup" class="text-btn" title="Duplicar (Ctrl+D)"></button>
+    <button id="sel-del" class="text-btn" title="Borrar (Supr)"></button>
+    <span class="vsep"></span>
+    <button id="sel-done" class="text-btn" title="Fijar y quitar la selección (Esc)"></button>
+  </div>
+
+  <div id="easy-bar" class="panel row">
+    <button id="easy-undo" class="text-btn big" title="Deshacer (Ctrl+Z)"></button>
+    <button id="easy-redo" class="text-btn big" title="Rehacer (Ctrl+Y)"></button>
+    <span class="vsep"></span>
+    <span class="label">Pincel</span>
+    <span id="easy-brush" class="row"></span>
+    <span class="vsep easy-only"></span>
+    <button id="easy-templates" class="text-btn big easy-only" title="Empezar desde una plantilla"></button>
   </div>
 
   <aside id="side" class="panel">

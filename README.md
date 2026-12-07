@@ -30,6 +30,24 @@ Los instaladores quedan en `dist/`.
 - Formato de proyecto `.vxs` (JSON comprimido con gzip).
 - Exportación: OBJ (colores por vértice), glTF binario (.glb), PNG de la vista (opción de fondo transparente) y hoja de sprites isométricos (1, 4 u 8 direcciones).
 
+## Seleccionar, mover y rotar
+
+- **Seleccionar** (S): arrastra un **rectángulo** en pantalla y se seleccionan los vóxeles de la capa activa que quedan dentro, también los de atrás. Un **clic** en un vóxel lo selecciona solo a él. **Shift** añade y **Ctrl** quita.
+- **Varita mágica** (W): un clic selecciona todos los vóxeles **conectados del mismo color**. Shift añade y Ctrl quita.
+- **Ctrl+A** selecciona toda la capa activa. Los vóxeles seleccionados se tiñen de amarillo.
+- **Gizmo 3D**: arrastra las **flechas** (X rojo, Y verde, Z azul) para mover por un eje, y arrastra un **aro** para rotar de 90° en 90°. Las **flechas del teclado** mueven de a 1 vóxel y **RePág/AvPág** en vertical.
+- La barra amarilla tiene **rotar** y **voltear** en X, Y o Z, **duplicar** (Ctrl+D), **borrar** (Supr) y **Listo** (Esc).
+- Mientras la mueves, la selección flota sobre los demás vóxeles sin borrarlos. Se fija con Enter o Listo, o al cambiar de herramienta, y queda como un solo paso de deshacer. Si pulsas deshacer mientras la mueves, vuelve a su sitio.
+
+## Modo fácil
+
+El botón **Fácil** de la barra superior (o Ver → Modo fácil) activa ayudas para principiantes. La app recuerda la elección.
+
+- **Plantillas** para empezar: casa, árbol, personaje, coche, seta o lienzo en blanco, con miniaturas.
+- **Lienzo de 16³** y simetría en X activada, para que todo quede equilibrado.
+- **Pincel de 1, 2 o 3 bloques** (teclas 1, 2, 3) para el lápiz, el borrador y la pintura.
+- Botones grandes de **Deshacer / Rehacer** siempre visibles.
+
 ## Controles
 
 | Acción | Control |

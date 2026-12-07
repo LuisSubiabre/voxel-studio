@@ -24,12 +24,13 @@ for (let a = 0; a < 3; a++) {
  * @returns {{positions:Float32Array, normals:Float32Array, colors:Float32Array, indices:Uint32Array}|null}
  */
 export function buildChunk(model, key, colors, ao = true) {
-  const visible = model.layers.filter((L) => L.visible && L.chunks.has(key));
+  const all = model.renderLayers;
+  const visible = all.filter((L) => L.visible && L.chunks.has(key));
   if (visible.length === 0) return null;
 
   const [cx, cy, cz] = ckeyDecode(key);
   const ox = cx * CS - 1, oy = cy * CS - 1, oz = cz * CS - 1;
-  const layers = model.layers.filter((L) => L.visible);
+  const layers = all.filter((L) => L.visible);
 
   // Fill padded composite buffer.
   let i = 0;

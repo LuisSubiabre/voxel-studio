@@ -23,6 +23,7 @@ function buildMenu() {
       label: 'Archivo',
       submenu: [
         item('Nuevo…', 'new', 'CmdOrCtrl+N'),
+        item('Plantillas…', 'templates'),
         item('Abrir…', 'open', 'CmdOrCtrl+O'),
         { type: 'separator' },
         item('Guardar', 'save', 'CmdOrCtrl+S'),
@@ -48,6 +49,11 @@ function buildMenu() {
         item('Deshacer', 'undo', 'CmdOrCtrl+Z'),
         item('Rehacer', 'redo', 'CmdOrCtrl+Y'),
         { type: 'separator' },
+        item('Seleccionar todo', 'select-all', 'CmdOrCtrl+A'),
+        item('Duplicar selección', 'sel-duplicate', 'CmdOrCtrl+D'),
+        item('Borrar selección', 'sel-delete'),
+        item('Quitar selección', 'deselect'),
+        { type: 'separator' },
         item('Limpiar capa', 'clear-layer'),
         { type: 'separator' },
         { role: 'copy', label: 'Copiar' },
@@ -57,6 +63,8 @@ function buildMenu() {
     {
       label: 'Ver',
       submenu: [
+        item('Modo fácil', 'toggle-easy'),
+        { type: 'separator' },
         item('Cuadrícula  (G)', 'toggle-grid'),
         item('Modo render  (R)', 'toggle-render'),
         item('Centrar cámara  (C)', 'reset-camera'),
