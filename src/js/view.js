@@ -1,8 +1,17 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { RectAreaLightUniformsLib } from 'three/addons/lights/RectAreaLightUniformsLib.js';
 import { buildChunk } from './mesher.js';
+import { DEFAULT_ENV, lightDir } from './model.js';
 
 const BG = 0x16171a;
+const MAX_GLOW_LIGHTS = 8; // point lights placed on clusters of glowing voxels
+const HEMI = 1.9, SUN = 1.6;
+const DIRS = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
 
 export class View {
   constructor(container) {
@@ -24,20 +33,63 @@ export class View {
     this.controls.screenSpacePanning = true;
     this.controls.addEventListener('change', () => this.invalidate());
 
-    this.hemi = new THREE.HemisphereLight(0xffffff, 0x50505a, 1.9);
+    this.hemi = new THREE.HemisphereLight(0xffffff, 0x50505a, HEMI);
     this.scene.add(this.hemi);
-    this.sun = new THREE.DirectionalLight(0xffffff, 1.6);
+    this.sun = new THREE.DirectionalLight(0xffffff, SUN);
     this.sun.shadow.mapSize.set(2048, 2048);
     this.sun.shadow.bias = -0.0005;
     this.sun.shadow.normalBias = 0.02;
     this.scene.add(this.sun);
     this.scene.add(this.sun.target);
 
+    // Voxel material: vertex colors plus a per-vertex "glow" that makes a color
+    // emit light (its own color, unaffected by shading).
+    this.glowScale = { value: 1 };
     this.material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, metalness: 0 });
+    this.material.onBeforeCompile = (sh) => {
+      sh.uniforms.uGlowScale = this.glowScale;
+      sh.vertexShader = sh.vertexShader
+        .replace('#include <common>', '#include <common>\nattribute float glow;\nvarying float vGlow;')
+        .replace('#include <color_vertex>', '#include <color_vertex>\nvGlow = glow;');
+      sh.fragmentShader = sh.fragmentShader
+        .replace('#include <common>', '#include <common>\nvarying float vGlow;\nuniform float uGlowScale;')
+        .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+          totalEmissiveRadiance += diffuseColor.rgb * vGlow * uGlowScale;
+          diffuseColor.rgb *= 1.0 - 0.75 * clamp(vGlow * 2.0, 0.0, 1.0);`);
+    };
 
     this.group = new THREE.Group(); // model space: voxel (x,y,z) occupies [x,x+1]
     this.scene.add(this.group);
     this.meshes = new Map();
+
+    this.glowLights = [];
+    for (let i = 0; i < MAX_GLOW_LIGHTS; i++) {
+      const l = new THREE.PointLight(0xffffff, 0, 0, 2);
+      this.glowLights.push(l);
+      this.group.add(l);
+    }
+    this.lightsDirty = true;
+    this.lightsAt = 0;
+
+    // placed lights: id → { light, marker, dot, ring, pick }
+    this.userLights = new Map();
+    this.selectedLight = null;
+    this.onLightSelect = () => {};
+    this.markers = new THREE.Group();
+    this.markers.visible = false;
+    this.group.add(this.markers);
+    this.markerGeo = new THREE.SphereGeometry(0.32, 16, 10);
+    this.markerRingGeo = new THREE.TorusGeometry(0.62, 0.05, 6, 32);
+    this.markerPickGeo = new THREE.SphereGeometry(0.9, 8, 6);
+    this.env = { ...DEFAULT_ENV };
+
+    // render mode post-processing (bloom); antialiased HDR target
+    const rt = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 });
+    this.composer = new EffectComposer(this.renderer, rt);
+    this.composer.addPass(new RenderPass(this.scene, this.camera));
+    this.bloom = new UnrealBloomPass(new THREE.Vector2(256, 256), 0.8, 0.55, 1);
+    this.composer.addPass(this.bloom);
+    this.composer.addPass(new OutputPass());
 
     // helpers live in model space too
     this.helpers = new THREE.Group();
@@ -122,6 +174,8 @@ export class View {
     const w = this.container.clientWidth, h = this.container.clientHeight;
     if (!w || !h) return;
     this.renderer.setSize(w, h, false);
+    this.composer.setPixelRatio(this.renderer.getPixelRatio());
+    this.composer.setSize(w, h);
     this.canvas.style.width = '100%';
     this.canvas.style.height = '100%';
     this.camera.aspect = w / h;
@@ -141,8 +195,100 @@ export class View {
     this.fitShadow();
     this.resetCamera();
     model.markAllDirty();
-    model.on('palette', () => this.updatePalette());
+    model.on('palette', () => { this.updatePalette(); this.lightsDirty = true; });
     model.on('remesh', () => this.invalidate());
+    model.on('change', () => { this.lightsDirty = true; });
+    model.on('env', () => this.setEnv(model.env));
+    model.on('lights', () => this.syncLights());
+    this.setEnv(model.env);
+    this.syncLights(); // also drops the selected light of the previous model
+  }
+
+  // ---- lighting environment --------------------------------------------
+  setEnv(env) {
+    this.env = { ...env };
+    this.applyLighting();
+  }
+
+  // Edit mode keeps the usual bright lighting; render mode uses the environment.
+  applyLighting() {
+    const r = this.renderMode, e = this.env;
+    const light = r ? 0.03 + 0.97 * e.light : 1;
+    this.hemi.intensity = HEMI * light;
+    this.sun.intensity = SUN * light;
+    this.scene.background = new THREE.Color(r ? e.bg : BG);
+    // emission stays bright relative to the scene light, so it always blooms
+    this.glowScale.value = r ? 2.6 + 4.4 * light : 1;
+    this.bloom.strength = e.bloom * 1.6;
+    this.bloom.threshold = Math.max(0.85, (HEMI + SUN) * light * 0.95);
+    this.lightsDirty = true;
+    this.invalidate();
+  }
+
+  // Group glowing voxels into a few clusters and put a point light on each.
+  updateGlowLights() {
+    this.lightsDirty = false;
+    this.lightsAt = performance.now();
+    const M = this.model;
+    const lights = this.glowLights;
+    const on = this.renderMode && M;
+    const buckets = new Map();
+    if (on) {
+      const glow = M.glow;
+      let any = false;
+      for (let i = 1; i < M.palette.length; i++) if (glow[i] > 0) { any = true; break; }
+      if (any) {
+        const B = 6;
+        for (const L of M.renderLayers) {
+          if (!L.visible) continue;
+          L.forEach((x, y, z, v) => {
+            const g = glow[v];
+            if (!g || M.getComposite(x, y, z) !== v) return;
+            // open faces: the light goes out that way (hidden voxels emit nothing)
+            let nx = 0, ny = 0, nz = 0, open = 0;
+            for (const [dx, dy, dz] of DIRS) {
+              if (M.inBounds(x + dx, y + dy, z + dz) && M.getComposite(x + dx, y + dy, z + dz)) continue;
+              nx += dx; ny += dy; nz += dz; open++;
+            }
+            if (!open) return;
+            const k = ((x / B) | 0) | (((y / B) | 0) << 7) | (((z / B) | 0) << 14);
+            let b = buckets.get(k);
+            if (!b) buckets.set(k, (b = { w: 0, x: 0, y: 0, z: 0, r: 0, g: 0, b: 0, nx: 0, ny: 0, nz: 0 }));
+            const c = this.paletteLinear;
+            b.w += g; b.x += (x + 0.5) * g; b.y += (y + 0.5) * g; b.z += (z + 0.5) * g;
+            b.nx += nx * g; b.ny += ny * g; b.nz += nz * g;
+            b.r += c[v * 3] * g; b.g += c[v * 3 + 1] * g; b.b += c[v * 3 + 2] * g;
+          });
+        }
+      }
+    }
+    // merge buckets into at most MAX_GLOW_LIGHTS clusters, biggest first
+    const clusters = [];
+    const R2 = 10 * 10;
+    for (const b of [...buckets.values()].sort((a, c) => c.w - a.w)) {
+      const p = [b.x / b.w, b.y / b.w, b.z / b.w];
+      let best = null, bd = Infinity;
+      for (const c of clusters) {
+        const d = (c.x / c.w - p[0]) ** 2 + (c.y / c.w - p[1]) ** 2 + (c.z / c.w - p[2]) ** 2;
+        if (d < bd) { bd = d; best = c; }
+      }
+      if (best && (bd < R2 || clusters.length >= MAX_GLOW_LIGHTS)) {
+        for (const k of Object.keys(b)) best[k] += b[k];
+      } else clusters.push({ ...b });
+    }
+    lights.forEach((l, i) => {
+      const c = clusters[i];
+      if (!c) { l.intensity = 0; return; } // kept in the scene: no shader recompiles
+      // a little off the glowing surface, so it lights what is in front of it
+      const n = Math.hypot(c.nx, c.ny, c.nz);
+      const off = n > 1e-6 ? 1.2 / n : 0;
+      l.position.set(c.x / c.w + c.nx * off, c.y / c.w + c.ny * off, c.z / c.w + c.nz * off);
+      const m = Math.max(c.r, c.g, c.b) || 1;
+      l.color.setRGB(c.r / m, c.g / m, c.b / m);
+      l.intensity = 5 * Math.pow(c.w, 0.65);
+      l.distance = 6 + 5 * Math.sqrt(c.w);
+    });
+    this.invalidate();
   }
 
   updatePalette() {
@@ -216,9 +362,10 @@ export class View {
     for (const m of this.meshes.values()) { m.castShadow = on; m.receiveShadow = on; }
     this.material.needsUpdate = true;
     this.shadowFloor.material.needsUpdate = true;
-    this.renderer.toneMapping = on ? THREE.ACESFilmicToneMapping : THREE.NoToneMapping;
-    this.renderer.toneMappingExposure = 1.15;
-    this.invalidate();
+    this.renderer.toneMapping = on ? THREE.NeutralToneMapping : THREE.NoToneMapping;
+    this.renderer.toneMappingExposure = 1;
+    this.syncLights();
+    this.applyLighting();
   }
 
   setMirror(m) {
@@ -268,7 +415,10 @@ export class View {
   showSelection(min, max) {
     const s = this.selectionBox;
     s.visible = !!min;
+    if (!min && this.gizmoOwner !== 'sel') { this.invalidate(); return; } // gizmo belongs to a light
     this.gizmo.visible = !!min;
+    this.gizmoOwner = min ? 'sel' : null;
+    this.setGizmoRotate(true);
     if (min) {
       const sz = [0, 1, 2].map((a) => max[a] - min[a] + 1);
       s.scale.set(sz[0] + 0.06, sz[1] + 0.06, sz[2] + 0.06);
@@ -336,6 +486,9 @@ export class View {
     this.gizmo.visible = false;
     this.gizmoParts = []; // {mesh, handle:{type, axis}, mat, color}
     this.gizmoPick = [];
+    this.gizmoRings = []; // hidden when the gizmo moves a light (move only)
+    this.gizmoRotate = true;
+    this.gizmoOwner = null; // 'sel' | 'light' | null
     const mat = (color) => new THREE.MeshBasicMaterial({ color, depthTest: false, depthWrite: false, transparent: true, opacity: 0.95 });
     const pickMat = new THREE.MeshBasicMaterial({ visible: false });
     // orient a +Y-built object along axis a
@@ -368,6 +521,7 @@ export class View {
       rm.opacity = 0.6;
       const ring = new THREE.Mesh(new THREE.TorusGeometry(0.7, 0.006, 6, 96), rm);
       const ringPick = new THREE.Mesh(new THREE.TorusGeometry(0.7, 0.05, 6, 48), pickMat);
+      this.gizmoRings.push(ring);
       for (const r of [ring, ringPick]) {
         if (a === 0) r.rotation.y = Math.PI / 2;
         if (a === 1) r.rotation.x = Math.PI / 2;
@@ -405,6 +559,7 @@ export class View {
     const view = center.sub(this.camera.position).normalize().toArray();
     const hits = this.raycaster.intersectObjects(this.gizmoPick, false).filter((h) => {
       const g = h.object.userData.handle;
+      if (g.type === 'rotate' && !this.gizmoRotate) return false;
       return g.type !== 'rotate' || Math.abs(view[g.axis]) > 0.3;
     });
     if (!hits.length) return null;
@@ -419,6 +574,176 @@ export class View {
       p.mat.color.setHex(on ? 0xffffff : p.color);
     }
     this.invalidate();
+  }
+
+  setGizmoRotate(on) {
+    this.gizmoRotate = on;
+    for (const r of this.gizmoRings) r.visible = on;
+  }
+
+  // ---- placed lights ----------------------------------------------------
+  // Each model light gets a three.js light of its type plus a marker (always on
+  // top, render mode only) with a line showing where it points.
+  makeLight(type) {
+    let light;
+    if (type === 'spot') {
+      light = new THREE.SpotLight(0xffffff, 1, 16, Math.PI / 6, 0.45, 2);
+    } else if (type === 'area') {
+      if (!this.areaReady) { RectAreaLightUniformsLib.init(); this.areaReady = true; }
+      light = new THREE.RectAreaLight(0xffffff, 1, 4, 4); // no shadows
+    } else if (type === 'sun') {
+      light = new THREE.DirectionalLight(0xffffff, 1);
+      light.shadow.mapSize.set(1024, 1024);
+    } else {
+      light = new THREE.PointLight(0xffffff, 1, 16, 2);
+    }
+    if (light.shadow) {
+      if (type !== 'sun') light.shadow.mapSize.set(512, 512);
+      light.shadow.bias = type === 'sun' ? -0.0005 : -0.004;
+      light.shadow.normalBias = type === 'sun' ? 0.02 : 0.03;
+      light.shadow.camera.near = 0.1;
+    }
+    if (light.target) this.group.add(light.target);
+    this.group.add(light);
+    return light;
+  }
+
+  disposeLight(light) {
+    this.group.remove(light);
+    if (light.target) this.group.remove(light.target);
+    light.dispose();
+  }
+
+  syncLights() {
+    const M = this.model;
+    const seen = new Set();
+    const v = new THREE.Vector3();
+    for (const L of M ? M.lights : []) {
+      seen.add(L.id);
+      let u = this.userLights.get(L.id);
+      if (!u) {
+        const marker = new THREE.Group();
+        const dot = new THREE.Mesh(this.markerGeo, new THREE.MeshBasicMaterial({ depthTest: false, depthWrite: false, transparent: true }));
+        const ring = new THREE.Mesh(this.markerRingGeo, new THREE.MeshBasicMaterial({ color: 0xffffff, depthTest: false, depthWrite: false, transparent: true, opacity: 0.9 }));
+        const pick = new THREE.Mesh(this.markerPickGeo, new THREE.MeshBasicMaterial({ visible: false }));
+        const aim = new THREE.Line(
+          new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, 0, 0, 5], 3)),
+          new THREE.LineDashedMaterial({ depthTest: false, depthWrite: false, transparent: true, opacity: 0.8, dashSize: 0.5, gapSize: 0.35 })
+        );
+        pick.userData.lightId = L.id;
+        marker.add(dot, ring, pick, aim);
+        marker.traverse((o) => { o.renderOrder = 25; });
+        this.markers.add(marker);
+        u = { light: null, type: null, marker, dot, ring, pick, aim };
+        this.userLights.set(L.id, u);
+      }
+      if (u.type !== L.type) {
+        if (u.light) this.disposeLight(u.light);
+        u.light = this.makeLight(L.type);
+        u.type = L.type;
+      }
+      const light = u.light;
+      const p = L.pos;
+      const d = lightDir(L.pitch, L.yaw);
+      const pw = L.power * L.power; // squared so the slider feels even
+      light.color.setHex(L.color);
+      u.marker.position.set(p[0], p[1], p[2]);
+      if (L.type === 'sun') {
+        // parallel light from that direction over the whole model
+        const [sx, sy, sz] = M.size;
+        const r = Math.max(sx, sy, sz) * 1.2;
+        light.target.position.set(sx / 2, sy * 0.3, sz / 2);
+        light.position.set(sx / 2 - d[0] * r * 2, sy * 0.3 - d[1] * r * 2, sz / 2 - d[2] * r * 2);
+        const cam = light.shadow.camera;
+        cam.left = -r; cam.right = r; cam.top = r; cam.bottom = -r; cam.near = 0.5; cam.far = r * 5;
+        cam.updateProjectionMatrix();
+        light.intensity = 0.1 + 4.5 * pw;
+      } else {
+        light.position.set(p[0], p[1], p[2]);
+        if (L.type === 'area') {
+          light.width = light.height = L.size;
+          light.quaternion.setFromUnitVectors(v.set(0, 0, -1), new THREE.Vector3(...d));
+          light.intensity = (0.3 + 12 * pw) * (16 / (L.size * L.size)) ** 0.5;
+        } else {
+          light.distance = L.range;
+          light.shadow.camera.far = L.range;
+          if (L.type === 'spot') {
+            light.angle = (L.angle * Math.PI) / 180;
+            light.target.position.set(p[0] + d[0], p[1] + d[1], p[2] + d[2]);
+            light.intensity = 0.5 + 60 * pw;
+          } else {
+            light.intensity = 0.5 + 40 * pw;
+          }
+        }
+      }
+      light.castShadow = this.renderMode && L.shadow && L.type !== 'area';
+      light.visible = this.renderMode;
+      u.dot.material.color.setHex(L.color);
+      u.ring.visible = L.id === this.selectedLight;
+      // aim line (not for point lights)
+      u.aim.visible = L.type !== 'point';
+      u.aim.material.color.setHex(L.color);
+      u.aim.quaternion.setFromUnitVectors(v.set(0, 0, 1), new THREE.Vector3(...d));
+      u.aim.computeLineDistances();
+    }
+    for (const [id, u] of this.userLights) {
+      if (seen.has(id)) continue;
+      if (u.light) this.disposeLight(u.light);
+      this.markers.remove(u.marker);
+      u.dot.material.dispose();
+      u.ring.material.dispose();
+      u.aim.geometry.dispose();
+      u.aim.material.dispose();
+      this.userLights.delete(id);
+    }
+    if (this.selectedLight != null && !seen.has(this.selectedLight)) this.selectLight(null);
+    else if (this.gizmoOwner === 'light') this.placeLightGizmo();
+    this.markers.visible = this.renderMode;
+    this.invalidate();
+  }
+  selectLight(id) {
+    const changed = this.selectedLight !== id;
+    this.selectedLight = id;
+    if (changed) this.onLightSelect(id);
+    for (const [lid, u] of this.userLights) u.ring.visible = lid === id;
+    if (id != null) {
+      this.gizmoOwner = 'light';
+      this.placeLightGizmo();
+    } else if (this.gizmoOwner === 'light') {
+      this.gizmoOwner = null;
+      this.gizmo.visible = false;
+      this.setGizmoRotate(true);
+    }
+    this.invalidate();
+  }
+
+  placeLightGizmo() {
+    const L = this.model && this.model.getLight(this.selectedLight);
+    this.gizmo.visible = !!L && this.renderMode;
+    if (!L) return;
+    this.gizmo.position.set(...L.pos);
+    this.setGizmoRotate(L.type !== 'point'); // rings turn lights that point somewhere
+  }
+
+  // Light id under the pointer, or null.
+  pickLight(clientX, clientY) {
+    if (!this.renderMode || !this.userLights.size) return null;
+    this.getRay(clientX, clientY);
+    this.sizeMarkers();
+    const hits = this.raycaster.intersectObjects([...this.userLights.values()].map((u) => u.pick), false);
+    return hits.length ? hits[0].object.userData.lightId : null;
+  }
+
+  // Markers keep the same size on screen.
+  sizeMarkers() {
+    if (!this.markers.visible) return;
+    const p = new THREE.Vector3();
+    this.group.updateMatrixWorld();
+    for (const u of this.userLights.values()) {
+      u.marker.getWorldPosition(p);
+      u.marker.scale.setScalar(Math.max(0.3, p.distanceTo(this.camera.position) * 0.02));
+      u.marker.updateMatrixWorld(true);
+    }
   }
 
   gizmoCenter() {
@@ -465,7 +790,7 @@ export class View {
     const ao = true;
     for (const key of model.dirty) {
       model.dirty.delete(key);
-      const data = buildChunk(model, key, this.paletteLinear, ao);
+      const data = buildChunk(model, key, this.paletteLinear, ao, model.glow);
       let mesh = this.meshes.get(key);
       if (!data) {
         if (mesh) { mesh.geometry.dispose(); this.group.remove(mesh); this.meshes.delete(key); }
@@ -474,6 +799,7 @@ export class View {
         g.setAttribute('position', new THREE.BufferAttribute(data.positions, 3));
         g.setAttribute('normal', new THREE.BufferAttribute(data.normals, 3));
         g.setAttribute('color', new THREE.BufferAttribute(data.colors, 3));
+        g.setAttribute('glow', new THREE.BufferAttribute(data.glow || new Float32Array(data.positions.length / 3), 1));
         g.setIndex(new THREE.BufferAttribute(data.indices, 1));
         g.computeBoundingSphere();
         if (mesh) { mesh.geometry.dispose(); mesh.geometry = g; }
@@ -493,11 +819,19 @@ export class View {
     requestAnimationFrame(this.loop);
     const changed = this.processDirty();
     const moved = this.controls.update();
+    if (this.lightsDirty && performance.now() - this.lightsAt > 150) this.updateGlowLights();
     if (changed || moved || this.needsRender) {
       this.needsRender = false;
       this.sizeGizmo();
-      this.renderer.render(this.scene, this.camera);
+      this.sizeMarkers();
+      this.draw();
     }
+  }
+
+  // Render mode with bloom goes through the composer; otherwise a plain render.
+  draw() {
+    if (this.renderMode && this.env.bloom > 0) this.composer.render();
+    else this.renderer.render(this.scene, this.camera);
   }
 
   flushDirty() {
@@ -517,6 +851,8 @@ export class View {
     this.selCells.count = 0;
     const gizmoWas = this.gizmo.visible;
     this.gizmo.visible = false;
+    const markersWere = this.markers.visible;
+    this.markers.visible = false;
     this.previewCells.count = 0;
     this.mirrorPlanes.forEach((p) => (p.visible = false));
     try { return fn(); } finally {
@@ -525,6 +861,7 @@ export class View {
       this.previewCells.count = saved.cells;
       this.selectionBox.visible = saved.sel;
       this.gizmo.visible = gizmoWas;
+      this.markers.visible = markersWere;
       this.selCells.count = selCount;
       this.mirrorPlanes.forEach((p, i) => (p.visible = saved.mirrors[i]));
       this.scene.background = saved.bg;
@@ -539,7 +876,8 @@ export class View {
       const pr = this.renderer.getPixelRatio();
       this.renderer.setPixelRatio(pr * scale);
       this.resize();
-      this.renderer.render(this.scene, this.camera);
+      if (this.lightsDirty) this.updateGlowLights();
+      this.draw();
       const out = document.createElement('canvas');
       out.width = this.canvas.width; out.height = this.canvas.height;
       out.getContext('2d').drawImage(this.canvas, 0, 0);

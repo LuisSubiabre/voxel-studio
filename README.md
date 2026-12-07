@@ -21,12 +21,13 @@ Los instaladores quedan en `dist/`.
 
 ## Funciones
 
-- Lienzo de hasta 256×256×256 con capas (mostrar/ocultar, bloquear, renombrar, duplicar, fusionar, reordenar).
+- Lienzo de hasta 256×256×256 con capas (mostrar/ocultar, bloquear, renombrar, duplicar, fusionar, reordenar y eliminar con la papelera de cada fila).
 - Herramientas: lápiz, borrar, pintar, relleno, cuentagotas, caja (base + altura) y línea.
 - Simetría en X, Y y Z.
 - Deshacer/rehacer ilimitado (200 pasos), también para capas y cambios de paleta.
 - Paleta indexada de hasta 255 colores: doble clic en un color para editarlo, y cambian todos los vóxeles que lo usan.
 - Oclusión ambiental siempre activa; el modo render añade sombras y tone mapping.
+- Colores que emiten luz, con halo (bloom) y luz real sobre lo que tienen cerca.
 - Formato de proyecto `.vxs` (JSON comprimido con gzip).
 - Exportación: OBJ (colores por vértice), glTF binario (.glb), PNG de la vista (opción de fondo transparente) y hoja de sprites isométricos (1, 4 u 8 direcciones).
 
@@ -38,6 +39,22 @@ Los instaladores quedan en `dist/`.
 - **Gizmo 3D**: arrastra las **flechas** (X rojo, Y verde, Z azul) para mover por un eje, y arrastra un **aro** para rotar de 90° en 90°. Las **flechas del teclado** mueven de a 1 vóxel y **RePág/AvPág** en vertical.
 - La barra amarilla tiene **rotar** y **voltear** en X, Y o Z, **duplicar** (Ctrl+D), **borrar** (Supr) y **Listo** (Esc).
 - Mientras la mueves, la selección flota sobre los demás vóxeles sin borrarlos. Se fija con Enter o Listo, o al cambiar de herramienta, y queda como un solo paso de deshacer. Si pulsas deshacer mientras la mueves, vuelve a su sitio.
+
+## Luz y materiales luminosos
+
+- Elige un color y sube su **Brillo** (debajo de la paleta): ese color pasa a emitir luz. Los colores con brillo llevan un puntito blanco en la paleta.
+- Pulsa **Ver luz** (o R, modo render) para verlo: los vóxeles brillantes resplandecen e iluminan con su color lo que tienen alrededor. La app agrupa los vóxeles brillantes cercanos y pone hasta 8 luces.
+- En **Ambiente**: **Entorno** baja la luz del cielo y del sol (ponlo bajo para escenas nocturnas o de neón), **Halo** controla el resplandor y **Fondo** puede ser **Negro**, **Blanco** u **Otro** (cualquier color).
+- **Luces** (hasta 5 por escena, en modo render):
+  - **Añadir**: tecla **T** o el **+** de Luces en Ambiente. La luz aparece sobre el modelo, apuntando a su centro y ya seleccionada con su gizmo; si el modo render estaba apagado, se activa.
+  - **Elegir**: clic en su marcador o en la lista. Un clic fuera la deselecciona.
+  - **Mover**: arrastra las flechas del gizmo, o usa las flechas del teclado y RePág/AvPág.
+  - **Girar** (Foco, Área y Sol): arrastra los aros del gizmo; también con Inclinar y Girar en el panel.
+  - **Eliminar**: Supr o la papelera de la lista.
+  - **Tipos**: **Punto** (en todas direcciones), **Foco** (cono, con **Ángulo**), **Área** (panel de luz suave, con **Tamaño**; no hace sombras) y **Sol** (luz paralela sobre toda la escena). Foco, Área y Sol apuntan según **Inclinar** y **Girar**; una línea discontinua muestra hacia dónde.
+  - Todas tienen **Potencia** y **Color**; Punto y Foco también **Alcance** (en vóxeles). **Sombras** viene activado (salvo en Área); las sombras de luces de punto son las más costosas.
+  - Los marcadores no aparecen en el PNG ni en los sprites exportados.
+- El brillo, el ambiente y las luces se guardan en el proyecto y se pueden deshacer. El PNG exportado incluye el halo; OBJ y glb exportan solo los colores.
 
 ## Modo fácil
 
@@ -58,7 +75,8 @@ El botón **Fácil** de la barra superior (o Ver → Modo fácil) activa ayudas 
 | Zoom | Rueda |
 | Borrar con lápiz, caja o línea | Shift |
 | Cuentagotas rápido | Alt |
-| Herramientas | B, E, P, F, I, U, L |
+| Herramientas | S, W, B, E, P, F, I, U, L |
+| Añadir luz | T |
 | Simetría | X, Y, Z |
 | Cuadrícula / Render / Centrar | G / R / C |
 | Color anterior / siguiente | [ / ] |

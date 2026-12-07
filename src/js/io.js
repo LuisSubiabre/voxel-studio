@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
-import { Model, Layer, MAX_SIZE } from './model.js';
+import { Model, Layer, MAX_SIZE, MAX_LIGHTS, LIGHT_TYPES } from './model.js';
 import { buildChunk } from './mesher.js';
 
 const native = window.api || null;
@@ -62,6 +62,12 @@ export async function serialize(model) {
     version: 1,
     size: model.size,
     palette: model.palette.slice(1).map((c) => '#' + c.toString(16).padStart(6, '0')),
+    glow: Array.from(model.glow.subarray(1, model.palette.length), (g) => Math.round(g * 1000) / 1000),
+    env: { ...model.env, bg: '#' + model.env.bg.toString(16).padStart(6, '0') },
+    lights: model.lights.map((l) => ({
+      type: l.type, pos: l.pos, color: '#' + l.color.toString(16).padStart(6, '0'), power: l.power, range: l.range,
+      shadow: l.shadow, pitch: l.pitch, yaw: l.yaw, angle: l.angle, size: l.size
+    })),
     active: model.active,
     layers: model.layers.map((L) => ({
       name: L.name,
@@ -81,6 +87,30 @@ export async function deserialize(bytes) {
   const size = doc.size.map((v) => Math.max(1, Math.min(MAX_SIZE, v | 0)));
   const m = new Model(...size);
   m.palette = [0, ...doc.palette.map((h) => parseInt(h.slice(1), 16))];
+  (doc.glow || []).forEach((g, i) => { if (i + 1 < 256) m.glow[i + 1] = Math.max(0, Math.min(1, +g || 0)); });
+  if (doc.env) {
+    const e = doc.env;
+    if (Number.isFinite(e.light)) m.env.light = Math.max(0, Math.min(1, e.light));
+    if (Number.isFinite(e.bloom)) m.env.bloom = Math.max(0, Math.min(1, e.bloom));
+    if (typeof e.bg === 'string' && /^#[0-9a-f]{6}$/i.test(e.bg)) m.env.bg = parseInt(e.bg.slice(1), 16);
+  }
+  for (const l of Array.isArray(doc.lights) ? doc.lights.slice(0, MAX_LIGHTS) : []) {
+    if (!Array.isArray(l.pos) || l.pos.length !== 3 || !l.pos.every(Number.isFinite)) continue;
+    const num = (v, lo, hi, d) => (Number.isFinite(v) ? Math.max(lo, Math.min(hi, v)) : d);
+    m.addLight({
+      pos: l.pos,
+      color: typeof l.color === 'string' && /^#[0-9a-f]{6}$/i.test(l.color) ? parseInt(l.color.slice(1), 16) : 0xffd9a8,
+      power: num(l.power, 0, 1, 0.6),
+      range: num(l.range, 2, 128, 16),
+      shadow: l.shadow !== false,
+      type: LIGHT_TYPES.includes(l.type) ? l.type : 'point',
+      pitch: num(l.pitch, -90, 90, -60),
+      yaw: num(l.yaw, -360, 360, 0),
+      angle: num(l.angle, 5, 80, 35),
+      size: num(l.size, 1, 32, 4)
+    });
+  }
+  m.history.clear(); // loading is not an undoable step
   m.layers = doc.layers.map((l) => {
     const L = new Layer(l.name);
     L.visible = l.visible !== false;

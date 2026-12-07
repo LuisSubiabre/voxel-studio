@@ -61,6 +61,87 @@
       <header><span>Color</span><span id="color-hex" class="muted"></span></header>
       <div id="palette"></div>
       <input type="color" id="color-input" tabindex="-1">
+      <label class="slider" title="Luz que emite este color (se ve en modo render)">
+        <span>Brillo</span>
+        <input type="range" id="glow-range" min="0" max="100" step="1">
+        <output id="glow-val"></output>
+      </label>
+    </section>
+    <section id="env-section">
+      <header><span>Ambiente</span><button class="text-btn sm" id="env-render" title="Modo render (R)">Ver luz</button></header>
+      <label class="slider" title="Luz del cielo y del sol en modo render">
+        <span>Entorno</span>
+        <input type="range" id="env-light" min="0" max="100" step="1">
+        <output id="env-light-val"></output>
+      </label>
+      <label class="slider" title="Halo alrededor de los colores con brillo">
+        <span>Halo</span>
+        <input type="range" id="env-bloom" min="0" max="100" step="1">
+        <output id="env-bloom-val"></output>
+      </label>
+      <div class="slider">
+        <span>Fondo</span>
+        <div class="seg" id="env-bg-seg">
+          <button data-bg="black" title="Fondo negro">Negro</button>
+          <button data-bg="white" title="Fondo blanco">Blanco</button>
+          <button data-bg="custom" id="env-bg-custom" title="Elegir un color"><i class="chip"></i>Otro</button>
+        </div>
+        <input type="color" id="env-bg" tabindex="-1">
+      </div>
+    </section>
+    <section id="lights-section">
+      <header>
+        <span>Luces</span>
+        <span class="row tiny"><span id="light-count" class="muted"></span><button class="icon-btn sm" id="light-add" title="Añadir luz (T)"></button></span>
+      </header>
+      <ul id="lights" class="rows"></ul>
+      <div id="light-props">
+        <div class="seg" id="light-type">
+          <button data-type="point" title="Ilumina en todas direcciones, como una bombilla">Punto</button>
+          <button data-type="spot" title="Cono de luz, como una linterna">Foco</button>
+          <button data-type="area" title="Panel rectangular de luz suave (sin sombras)">Área</button>
+          <button data-type="sun" title="Luz lejana y paralela sobre toda la escena">Sol</button>
+        </div>
+        <label class="slider" title="Fuerza de la luz">
+          <span>Potencia</span>
+          <input type="range" id="light-power" min="0" max="100" step="1">
+          <output id="light-power-val"></output>
+        </label>
+        <label class="slider" data-for="point spot" title="Hasta dónde llega la luz, en vóxeles">
+          <span>Alcance</span>
+          <input type="range" id="light-range" min="2" max="96" step="1">
+          <output id="light-range-val"></output>
+        </label>
+        <label class="slider" data-for="spot" title="Apertura del cono">
+          <span>Ángulo</span>
+          <input type="range" id="light-angle" min="5" max="80" step="1">
+          <output id="light-angle-val"></output>
+        </label>
+        <label class="slider" data-for="area" title="Lado del panel, en vóxeles">
+          <span>Tamaño</span>
+          <input type="range" id="light-size" min="1" max="32" step="1">
+          <output id="light-size-val"></output>
+        </label>
+        <label class="slider" data-for="spot area sun" title="Inclinación: −90 apunta hacia abajo, 90 hacia arriba">
+          <span>Inclinar</span>
+          <input type="range" id="light-pitch" min="-90" max="90" step="1">
+          <output id="light-pitch-val"></output>
+        </label>
+        <label class="slider" data-for="spot area sun" title="Hacia qué lado apunta (grados)">
+          <span>Girar</span>
+          <input type="range" id="light-yaw" min="-180" max="180" step="1">
+          <output id="light-yaw-val"></output>
+        </label>
+        <div class="slider">
+          <span>Color</span>
+          <span id="light-presets" class="row tiny"></span>
+          <input type="color" id="light-color" title="Color de la luz">
+        </div>
+        <label class="slider check" data-for="point spot sun" title="La luz proyecta sombras (más lento)">
+          <span>Sombras</span>
+          <input type="checkbox" id="light-shadow">
+        </label>
+      </div>
     </section>
     <section>
       <header>
@@ -71,10 +152,9 @@
           <button class="icon-btn sm" id="layer-merge" title="Fusionar con la de abajo"></button>
           <button class="icon-btn sm" id="layer-up" title="Subir"></button>
           <button class="icon-btn sm" id="layer-down" title="Bajar"></button>
-          <button class="icon-btn sm" id="layer-del" title="Eliminar capa"></button>
         </span>
       </header>
-      <ul id="layers"></ul>
+      <ul id="layers" class="rows"></ul>
     </section>
   </aside>
 

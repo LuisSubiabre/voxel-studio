@@ -1,5 +1,6 @@
 // Editing tools and pointer interaction.
 import { SelectionManager, pack } from './selection.js';
+import { MAX_LIGHTS, lightDir } from './model.js';
 
 export const TOOLS = [
   { id: 'select', name: 'Seleccionar', key: 'S', hint: 'Arrastra un rectángulo o haz clic en un vóxel · Shift: añadir · Ctrl: quitar' },
@@ -223,6 +224,8 @@ export class Editor {
       return;
     }
 
+    if (!e.altKey && this.lightDown(e)) return;
+
     // transform gizmo handles take priority while there is a selection
     if (this.sel.active && !e.altKey) {
       const g = this.view.pickGizmo(e.clientX, e.clientY);
@@ -376,11 +379,107 @@ export class Editor {
     this.view.highlightGizmo(null);
   }
 
+  // ---- lights ------------------------------------------------------------
+  // In render mode, with any tool: the selected light's gizmo arrows move it, a
+  // marker selects its light, and a click elsewhere drops the light selection.
+  // Returns true when the click was used here.
+  lightDown(e) {
+    const V = this.view, M = this.model;
+    if (!V.renderMode) return false;
+    const id = V.selectedLight;
+    if (id != null) {
+      const g = V.pickGizmo(e.clientX, e.clientY);
+      if (g && g.type === 'move') {
+        const L = M.getLight(id);
+        const ray = V.getRay(e.clientX, e.clientY);
+        const P = [...L.pos];
+        V.canvas.setPointerCapture(e.pointerId);
+        V.highlightGizmo(g);
+        V.setHover(null);
+        this.state = { kind: 'light-move', id, axis: g.axis, P, t0: this.axisParam(ray, P, g.axis) ?? 0, start: [...L.pos] };
+        return true;
+      }
+      if (g && g.type === 'rotate') {
+        const L = M.getLight(id);
+        const ray = V.getRay(e.clientX, e.clientY);
+        const P = [...L.pos];
+        V.canvas.setPointerCapture(e.pointerId);
+        V.highlightGizmo(g);
+        V.setHover(null);
+        this.state = {
+          kind: 'light-rot', id, axis: g.axis, P, last: this.ringAngle(ray, P, g.axis), acc: 0,
+          dir0: lightDir(L.pitch, L.yaw), from: { pitch: L.pitch, yaw: L.yaw }
+        };
+        return true;
+      }
+    }
+    const picked = V.pickLight(e.clientX, e.clientY);
+    if (picked != null) {
+      this.sel.clear();
+      V.selectLight(picked);
+      return true;
+    }
+    if (id != null) { V.selectLight(null); return true; }
+    return false;
+  }
+
+  // New light above the model, aimed at its center, selected with its gizmo.
+  addLight(type = 'point') {
+    const M = this.model, V = this.view;
+    if (M.lights.length >= MAX_LIGHTS) {
+      this.onMessage(`Máximo ${MAX_LIGHTS} luces: elimina una para añadir otra`);
+      return null;
+    }
+    const b = M.bounds() || { min: [0, 0, 0], max: M.size.map((s) => s - 1) };
+    const c = [0, 1, 2].map((a) => (b.min[a] + b.max[a] + 1) / 2);
+    const ext = Math.max(b.max[0] - b.min[0], b.max[2] - b.min[2]) + 1;
+    // spread successive lights around the model
+    const n = M.lights.length;
+    const ang = (n * 2 * Math.PI) / MAX_LIGHTS + Math.PI / 4;
+    const r = Math.max(3, ext * 0.45);
+    const pos = [Math.round(c[0] + r * Math.sin(ang)) + 0.5, b.max[1] + 4.5, Math.round(c[2] + r * Math.cos(ang)) + 0.5];
+    const to = c.map((v, a) => v - pos[a]);
+    const pitch = Math.round((Math.atan2(to[1], Math.hypot(to[0], to[2])) * 180) / Math.PI);
+    const yaw = Math.round((Math.atan2(to[0], to[2]) * 180) / Math.PI);
+    const range = Math.max(16, Math.round(ext * 1.5));
+    this.cancel();
+    this.sel.clear();
+    const L = M.addLight({ type, pos, pitch, yaw, range });
+    if (L) V.selectLight(L.id);
+    return L;
+  }
+  // Move the selected light by a whole number of voxels (undoable).
+  moveLightBy(d) {
+    const id = this.view.selectedLight;
+    const L = id != null && this.model.getLight(id);
+    if (!L) return false;
+    this.model.updateLight(id, { pos: L.pos.map((v, a) => v + d[a]) });
+    return true;
+  }
+
+  removeSelectedLight() {
+    const id = this.view.selectedLight;
+    if (id == null) return false;
+    this.model.removeLight(id);
+    return true;
+  }
+
   move(e) {
     this.lastPointer = e;
     if (!this.model) return;
     const s = this.state;
     if (!s) {
+      if (this.view.renderMode && this.view.userLights.size) {
+        const g = this.view.selectedLight != null ? this.view.pickGizmo(e.clientX, e.clientY) : null;
+        this.view.highlightGizmo(g);
+        const overLight = !g && this.view.pickLight(e.clientX, e.clientY) != null;
+        if (g || overLight) {
+          this.view.canvas.style.cursor = g ? 'grab' : 'pointer';
+          this.view.setHover(null);
+          this.onHoverCell(null);
+          return;
+        }
+      }
       if (this.sel.active) {
         const g = this.view.pickGizmo(e.clientX, e.clientY);
         this.view.highlightGizmo(g);
@@ -398,6 +497,32 @@ export class Editor {
 
     if (s.kind === 'gizmo-move' || s.kind === 'gizmo-rot') {
       this.gizmoMove(s, ray);
+    } else if (s.kind === 'light-move') {
+      const t = this.axisParam(ray, s.P, s.axis);
+      if (t === null) return;
+      const p = [...s.start];
+      p[s.axis] += Math.round(t - s.t0);
+      const L = this.model.getLight(s.id);
+      if (L && p.some((v, a) => v !== L.pos[a])) this.model.previewLight(s.id, { pos: p });
+    } else if (s.kind === 'light-rot') {
+      const a = this.ringAngle(ray, s.P, s.axis);
+      if (a === null) return;
+      if (s.last === null) { s.last = a; return; }
+      let d = a - s.last;
+      if (d > Math.PI) d -= Math.PI * 2;
+      if (d < -Math.PI) d += Math.PI * 2;
+      s.last = a;
+      s.acc += d;
+      // turn the starting direction around the world axis (right-handed)
+      const u = (s.axis + 1) % 3, v = (s.axis + 2) % 3;
+      const c = Math.cos(s.acc), sn = Math.sin(s.acc);
+      const dir = [...s.dir0];
+      dir[u] = s.dir0[u] * c - s.dir0[v] * sn;
+      dir[v] = s.dir0[u] * sn + s.dir0[v] * c;
+      const pitch = Math.round((Math.asin(Math.max(-1, Math.min(1, dir[1]))) * 180) / Math.PI);
+      const L = this.model.getLight(s.id);
+      const yaw = Math.abs(pitch) >= 89 && L ? L.yaw : Math.round((Math.atan2(dir[0], dir[2]) * 180) / Math.PI);
+      if (L && (L.pitch !== pitch || L.yaw !== yaw)) this.model.previewLight(s.id, { pitch, yaw });
     } else if (s.kind === 'marquee') {
       s.x1 = e.clientX;
       s.y1 = e.clientY;
@@ -436,6 +561,16 @@ export class Editor {
     if (!s) return;
     if (s.kind === 'gizmo-move' || s.kind === 'gizmo-rot') {
       this.gizmoUp(s);
+    } else if (s.kind === 'light-move') {
+      this.state = null;
+      this.view.highlightGizmo(null);
+      const L = this.model.getLight(s.id);
+      if (L) this.model.updateLight(s.id, { pos: [...L.pos] }, { pos: s.start });
+    } else if (s.kind === 'light-rot') {
+      this.state = null;
+      this.view.highlightGizmo(null);
+      const L = this.model.getLight(s.id);
+      if (L) this.model.updateLight(s.id, { pitch: L.pitch, yaw: L.yaw }, s.from);
     } else if (s.kind === 'marquee') {
       this.finishMarquee(s);
     } else if (s.kind === 'pencil' || s.kind === 'erase' || s.kind === 'paint') {
@@ -459,6 +594,14 @@ export class Editor {
     if (!s) return;
     if (s.kind === 'pencil' || s.kind === 'erase' || s.kind === 'paint') this.model.end();
     if (s.kind === 'gizmo-move' || s.kind === 'gizmo-rot') this.view.highlightGizmo(null);
+    if (s.kind === 'light-move') {
+      this.view.highlightGizmo(null);
+      this.model.previewLight(s.id, { pos: s.start }); // back where it was
+    }
+    if (s.kind === 'light-rot') {
+      this.view.highlightGizmo(null);
+      this.model.previewLight(s.id, s.from);
+    }
     if (s.kind === 'marquee') this.view.showMarquee(null);
     this.state = null;
     this.view.showBox(null);

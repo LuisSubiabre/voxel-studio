@@ -14,7 +14,25 @@ export const DEFAULT_PALETTE = [
   0x2e6b3a, 0x7a9b3c, 0xc8d45e, 0xe8a33d, 0xb35a2b, 0x7d7d7d, 0xbdbdbd, 0x000000
 ];
 
+// Render-mode environment: light = sky/sun strength (0..1), bloom = halo
+// strength around glowing voxels (0..1), bg = background color.
+export const DEFAULT_ENV = { light: 1, bloom: 0.6, bg: 0x0a0a0c };
+
 let nextLayerId = 1;
+let nextLightId = 1;
+
+export const MAX_LIGHTS = 5;
+export const LIGHT_TYPES = ['point', 'spot', 'area', 'sun'];
+export const LIGHT_DEFAULTS = {
+  type: 'point', color: 0xffd9a8, power: 0.5, range: 16, shadow: true,
+  pitch: -60, yaw: 0, angle: 35, size: 4
+};
+
+// Unit direction for a light's pitch/yaw (degrees).
+export function lightDir(pitch, yaw) {
+  const p = (pitch * Math.PI) / 180, y = (yaw * Math.PI) / 180;
+  return [Math.cos(p) * Math.sin(y), Math.sin(p), Math.cos(p) * Math.cos(y)];
+}
 
 export class Layer {
   constructor(name) {
@@ -128,6 +146,10 @@ export class History {
   top() {
     return this.undoStack[this.undoStack.length - 1] || null;
   }
+  clear() {
+    this.undoStack.length = 0;
+    this.redoStack.length = 0;
+  }
 }
 
 export class Model {
@@ -142,6 +164,9 @@ export class Model {
     this._rec = null;
     this._recLayer = null;
     this.floating = null; // Layer holding a lifted selection while it is moved
+    this.glow = new Float32Array(256); // light emitted per palette color, 0..1
+    this.env = { ...DEFAULT_ENV };     // render-mode lighting
+    this.lights = [];                  // placed point lights (see addLight)
   }
 
   on(evt, cb) { (this.listeners[evt] ||= []).push(cb); }
@@ -286,8 +311,82 @@ export class Model {
     this.history.push({ undo: () => apply(old), redo: () => apply(hex) });
   }
 
+  // Light emitted by a palette color. `from` is the value before a live slider drag.
+  setPaletteGlow(i, v, from = this.glow[i]) {
+    v = Math.max(0, Math.min(1, v));
+    const apply = (g) => { this.glow[i] = g; this.emit('palette'); this.markAllDirty(); this.emit('change'); };
+    apply(v);
+    if (from !== v) this.history.push({ undo: () => apply(from), redo: () => apply(v) });
+  }
+
+  // Change render environment settings; `from` is the state before a live drag.
+  setEnv(patch, from = { ...this.env }) {
+    const to = { ...this.env, ...patch };
+    const apply = (e) => { this.env = { ...e }; this.emit('env'); this.emit('change'); };
+    apply(to);
+    if (Object.keys(to).some((k) => to[k] !== from[k])) this.history.push({ undo: () => apply(from), redo: () => apply(to) });
+  }
+
+  // ---- placed lights ---------------------------------------------------
+  // A light: { id, type, pos:[x,y,z] (model units, voxel centers at .5), color,
+  // power 0..1, range (voxels), shadow, pitch/yaw (degrees; where spot, area and
+  // sun lights point), angle (spot cone, degrees), size (area side, voxels) }.
+  // All changes are undoable.
+  _lightsChanged() { this.emit('lights'); this.emit('change'); }
+
+  getLight(id) { return this.lights.find((l) => l.id === id) || null; }
+
+  clampLightPos(p) {
+    return p.map((v, a) => Math.max(-8, Math.min(this.size[a] + 8, v)));
+  }
+
+  // Returns the new light, or null when the scene already has MAX_LIGHTS.
+  addLight(props) {
+    if (this.lights.length >= MAX_LIGHTS) return null;
+    const L = { id: nextLightId++, ...LIGHT_DEFAULTS, ...props };
+    L.pos = this.clampLightPos(L.pos);
+    const doIt = () => { this.lights.push(L); this._lightsChanged(); };
+    const undo = () => { this.lights = this.lights.filter((l) => l !== L); this._lightsChanged(); };
+    doIt();
+    this.history.push({ undo, redo: doIt });
+    return L;
+  }
+
+  removeLight(id) {
+    const L = this.getLight(id);
+    if (!L) return;
+    const at = this.lights.indexOf(L);
+    const doIt = () => { this.lights = this.lights.filter((l) => l !== L); this._lightsChanged(); };
+    const undo = () => { this.lights.splice(at, 0, L); this._lightsChanged(); };
+    doIt();
+    this.history.push({ undo, redo: doIt });
+  }
+
+  // Live change without history (while dragging); follow with updateLight(..., from).
+  previewLight(id, patch) {
+    const L = this.getLight(id);
+    if (!L) return;
+    Object.assign(L, patch);
+    if (patch.pos) L.pos = this.clampLightPos(patch.pos);
+    this._lightsChanged();
+  }
+
+  // `from` holds the values before a live drag (defaults to the current ones).
+  updateLight(id, patch, from = null) {
+    const L = this.getLight(id);
+    if (!L) return;
+    if (patch.pos) patch = { ...patch, pos: this.clampLightPos(patch.pos) };
+    const before = {};
+    for (const k of Object.keys(patch)) before[k] = from && k in from ? from[k] : L[k];
+    const apply = (p) => { Object.assign(L, p, p.pos ? { pos: [...p.pos] } : {}); this._lightsChanged(); };
+    apply(patch);
+    const changed = Object.keys(patch).some((k) => JSON.stringify(patch[k]) !== JSON.stringify(before[k]));
+    if (changed) this.history.push({ undo: () => apply(before), redo: () => apply(patch) });
+  }
+
   addPaletteColor(hex) {
     if (this.palette.length >= 256) return -1;
+    this.glow[this.palette.length] = 0;
     this.palette.push(hex);
     this.emit('palette');
     return this.palette.length - 1;
@@ -331,9 +430,8 @@ export class Model {
     this.history.push({ undo, redo: doIt });
   }
 
-  removeLayer() {
-    if (this.layers.length <= 1) return false;
-    const at = this.active;
+  removeLayer(at = this.active) {
+    if (this.layers.length <= 1 || !this.layers[at]) return false;
     const L = this.layers[at];
     const keys = [...L.chunks.keys()];
     const doIt = () => { this.layers.splice(at, 1); this.active = Math.max(0, at - 1); this._layersChanged(); this.markAllDirty(keys); };

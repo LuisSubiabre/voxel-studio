@@ -1,4 +1,4 @@
-import { Model, MAX_SIZE } from './model.js';
+import { Model, MAX_SIZE, MAX_LIGHTS } from './model.js';
 import { View } from './view.js';
 import { Editor, TOOLS } from './tools.js';
 import * as io from './io.js';
@@ -60,8 +60,12 @@ function setModel(m, path = null) {
   m.on('change', onChange);
   m.on('layers', renderLayers);
   m.on('palette', renderPalette);
+  m.on('env', renderEnv);
+  m.on('lights', renderLights);
   savedTop = m.history.top();
   renderPalette();
+  renderEnv();
+  renderLights();
   renderLayers();
   onChange();
 }
@@ -142,6 +146,7 @@ function toggleGrid() {
 function toggleRender() {
   view.setRenderMode(!view.renderMode);
   $('btn-render').classList.toggle('active', view.renderMode);
+  $('env-render').classList.toggle('active', view.renderMode);
 }
 
 // ---- selection bar ----------------------------------------------------------
@@ -267,9 +272,10 @@ function renderPalette() {
   model.palette.forEach((c, i) => {
     if (i === 0) return;
     const s = document.createElement('div');
-    s.className = 'swatch' + (i === editor.color ? ' selected' : '');
+    const g = model.glow[i];
+    s.className = 'swatch' + (i === editor.color ? ' selected' : '') + (g > 0 ? ' glow' : '');
     s.style.background = hex6(c);
-    s.title = `${hex6(c)} · doble clic para editar`;
+    s.title = `${hex6(c)}${g > 0 ? ` · brillo ${Math.round(g * 100)}` : ''} · doble clic para editar`;
     s.onclick = () => { editor.color = i; renderPalette(); };
     s.ondblclick = () => editColor(i);
     el.appendChild(s);
@@ -286,7 +292,182 @@ function renderPalette() {
     el.appendChild(add);
   }
   $('color-hex').textContent = hex6(model.palette[editor.color] ?? 0);
+  if (!glowDrag) {
+    const g = Math.round((model.glow[editor.color] || 0) * 100);
+    glowRange.value = g;
+    $('glow-val').textContent = g;
+  }
+  glowRange.style.setProperty('--glow-color', hex6(model.palette[editor.color] ?? 0xffffff));
 }
+
+// ---- glow (emissive colors) ---------------------------------------------------
+const glowRange = $('glow-range');
+let glowDrag = null; // { index, from } while the slider is held
+let glowHinted = false;
+glowRange.addEventListener('input', () => {
+  const i = editor.color;
+  if (!glowDrag || glowDrag.index !== i) glowDrag = { index: i, from: model.glow[i] };
+  model.glow[i] = glowRange.value / 100;
+  $('glow-val').textContent = glowRange.value;
+  view.lightsDirty = true;
+  model.markAllDirty();
+  renderPalette();
+});
+glowRange.addEventListener('change', () => {
+  if (!glowDrag) return;
+  const { index, from } = glowDrag;
+  glowDrag = null;
+  model.setPaletteGlow(index, glowRange.value / 100, from);
+  if (model.glow[index] > 0 && !view.renderMode && !glowHinted) {
+    glowHinted = true;
+    message('Este color ahora emite luz: pulsa «Ver luz» o R para verla', 5000);
+  }
+});
+
+// ---- environment ----------------------------------------------------------------
+const BG_BLACK = 0x0a0a0c, BG_WHITE = 0xf2f3f5;
+let envDrag = null;
+function renderEnv() {
+  const e = model.env;
+  for (const [id, key] of [['env-light', 'light'], ['env-bloom', 'bloom']]) {
+    const v = Math.round(e[key] * 100);
+    if (envDrag?.key !== key) $(id).value = v;
+    $(id + '-val').textContent = v;
+  }
+  $('env-bg').value = hex6(e.bg);
+  const kind = e.bg === BG_BLACK ? 'black' : e.bg === BG_WHITE ? 'white' : 'custom';
+  for (const b of document.querySelectorAll('#env-bg-seg button')) b.classList.toggle('active', b.dataset.bg === kind);
+  document.querySelector('#env-bg-custom .chip').style.background = kind === 'custom' ? hex6(e.bg) : 'transparent';
+  $('env-render').classList.toggle('active', view.renderMode);
+}
+for (const b of document.querySelectorAll('#env-bg-seg button')) {
+  b.onclick = () => {
+    if (b.dataset.bg === 'black') model.setEnv({ bg: BG_BLACK });
+    else if (b.dataset.bg === 'white') model.setEnv({ bg: BG_WHITE });
+    else $('env-bg').click(); // custom: open the color picker
+  };
+}for (const [id, key] of [['env-light', 'light'], ['env-bloom', 'bloom']]) {
+  const el = $(id);
+  el.addEventListener('input', () => {
+    if (!envDrag) envDrag = { key, from: { ...model.env } };
+    model.env = { ...model.env, [key]: el.value / 100 };
+    view.setEnv(model.env);
+    renderEnv();
+  });
+  el.addEventListener('change', () => {
+    const from = envDrag?.from;
+    envDrag = null;
+    model.setEnv({ [key]: el.value / 100 }, from);
+  });
+}
+let bgFrom = null;
+$('env-bg').addEventListener('input', (ev) => {
+  bgFrom ||= { ...model.env };
+  model.env = { ...model.env, bg: parseInt(ev.target.value.slice(1), 16) };
+  view.setEnv(model.env);
+});
+$('env-bg').addEventListener('change', (ev) => {
+  const from = bgFrom;
+  bgFrom = null;
+  model.setEnv({ bg: parseInt(ev.target.value.slice(1), 16) }, from || undefined);
+});
+$('env-render').onclick = () => toggleRender();
+
+// ---- placed lights ----------------------------------------------------------------
+const LIGHT_NAMES = { point: 'Punto', spot: 'Foco', area: 'Área', sun: 'Sol' };
+const LIGHT_PRESETS = [0xffd9a8, 0xffffff, 0xff9a3c, 0x7ee6ff, 0x9dff7a, 0xff5cc8, 0x8f7bff];
+let lightDrag = null; // { id, key, from } while a slider is held
+$('light-add').innerHTML = ICONS.plus;
+$('light-add').onclick = () => addLight();
+
+// New light above the model with its gizmo (lights only show in render mode).
+function addLight() {
+  if (model.lights.length >= MAX_LIGHTS) return message(`Máximo ${MAX_LIGHTS} luces: elimina una para añadir otra`, 4000);
+  if (!view.renderMode) toggleRender();
+  if (editor.addLight()) message('Luz añadida: muévela con las flechas del gizmo · Supr la elimina', 4000);
+}
+view.onLightSelect = () => renderLights();
+
+function renderLights() {
+  const list = $('lights');
+  list.innerHTML = '';
+  const sel = view.selectedLight;
+  model.lights.forEach((L, i) => {
+    const li = document.createElement('li');
+    li.className = L.id === sel ? 'active' : '';
+    li.innerHTML = `<span class="lead"><i class="dot" style="background:${hex6(L.color)};box-shadow:0 0 6px ${hex6(L.color)}"></i></span>`
+      + `<span class="name">Luz ${i + 1} <span class="muted">· ${LIGHT_NAMES[L.type]}</span></span>`;
+    const del = document.createElement('button');
+    del.className = 'icon-btn sm del';
+    del.title = 'Eliminar luz (Supr)';
+    del.innerHTML = ICONS.trash;
+    del.onclick = (ev) => { ev.stopPropagation(); model.removeLight(L.id); };
+    li.appendChild(del);
+    li.onclick = () => {
+      if (!view.renderMode) toggleRender();
+      editor.sel.clear();
+      view.selectLight(L.id);
+    };
+    list.appendChild(li);
+  });
+  $('light-count').textContent = `${model.lights.length}/${MAX_LIGHTS}`;
+  $('light-add').disabled = model.lights.length >= MAX_LIGHTS;
+  const L = sel != null ? model.getLight(sel) : null;
+  document.body.classList.toggle('has-light', !!L);
+  if (!L) return;
+  if (lightDrag?.key !== 'power') $('light-power').value = Math.round(L.power * 100);
+  for (const key of ['range', 'angle', 'size', 'pitch', 'yaw']) {
+    if (lightDrag?.key !== key) $('light-' + key).value = L[key];
+    $('light-' + key + '-val').textContent = Math.round(L[key]);
+  }
+  $('light-power-val').textContent = Math.round(L.power * 100);
+  for (const b of document.querySelectorAll('#light-type button')) b.classList.toggle('active', b.dataset.type === L.type);
+  for (const el of document.querySelectorAll('#light-props [data-for]')) el.classList.toggle('hidden', !el.dataset.for.split(' ').includes(L.type));
+  $('light-color').value = hex6(L.color);
+  $('light-shadow').checked = L.shadow;
+  const box = $('light-presets');
+  box.innerHTML = '';
+  for (const c of LIGHT_PRESETS) {
+    const d = document.createElement('span');
+    d.className = 'bg-dot' + (c === L.color ? ' selected' : '');
+    d.style.background = hex6(c);
+    d.onclick = () => model.updateLight(L.id, { color: c });
+    box.appendChild(d);
+  }
+}
+
+// sliders/color: live preview while dragging, one undo step on release
+function lightControl(id, key, read) {
+  const el = $(id);
+  el.addEventListener('input', () => {
+    const lid = view.selectedLight;
+    const L = lid != null && model.getLight(lid);
+    if (!L) return;
+    if (!lightDrag || lightDrag.id !== lid || lightDrag.key !== key) lightDrag = { id: lid, key, from: { [key]: L[key] } };
+    model.previewLight(lid, { [key]: read(el) });
+  });
+  el.addEventListener('change', () => {
+    const d = lightDrag;
+    lightDrag = null;
+    const lid = view.selectedLight;
+    if (lid == null) return;
+    model.updateLight(lid, { [key]: read(el) }, d && d.id === lid && d.key === key ? d.from : null);
+  });
+}
+lightControl('light-power', 'power', (el) => el.value / 100);
+lightControl('light-range', 'range', (el) => Number(el.value));
+for (const key of ['angle', 'size', 'pitch', 'yaw']) lightControl('light-' + key, key, (el) => Number(el.value));
+for (const b of document.querySelectorAll('#light-type button')) {
+  b.onclick = () => {
+    const lid = view.selectedLight;
+    if (lid != null) model.updateLight(lid, { type: b.dataset.type });
+  };
+}
+lightControl('light-color', 'color', (el) => parseInt(el.value.slice(1), 16));
+$('light-shadow').addEventListener('change', (ev) => {
+  const lid = view.selectedLight;
+  if (lid != null) model.updateLight(lid, { shadow: ev.target.checked });
+});
 
 function editColor(i) {
   editor.sel.commit();
@@ -315,8 +496,7 @@ const layerBtns = {
   'layer-dup': ['copy', () => model.duplicateLayer()],
   'layer-merge': ['merge', () => model.mergeDown()],
   'layer-up': ['up', () => model.moveLayer(1)],
-  'layer-down': ['down', () => model.moveLayer(-1)],
-  'layer-del': ['trash', () => model.removeLayer()]
+  'layer-down': ['down', () => model.moveLayer(-1)]
 };
 for (const [id, [icon, fn]] of Object.entries(layerBtns)) {
   $(id).innerHTML = ICONS[icon];
@@ -362,12 +542,18 @@ function renderLayers() {
     lock.title = L.locked ? 'Desbloquear' : 'Bloquear';
     lock.onclick = (e) => { e.stopPropagation(); editor.sel.clear(); model.toggleLocked(i); };
 
-    li.append(eye, name, lock);
+    const del = document.createElement('button');
+    del.className = 'icon-btn sm del';
+    del.innerHTML = ICONS.trash;
+    del.title = 'Eliminar capa';
+    del.disabled = model.layers.length <= 1;
+    del.onclick = (e) => { e.stopPropagation(); editor.sel.clear(); model.removeLayer(i); };
+
+    li.append(eye, name, lock, del);
     li.onclick = () => { if (i !== model.active) editor.sel.clear(); model.setActive(i); };
     ul.appendChild(li);
   }
   $('layer-merge').disabled = model.active === 0;
-  $('layer-del').disabled = model.layers.length <= 1;
   $('layer-up').disabled = model.active === model.layers.length - 1;
   $('layer-down').disabled = model.active === 0;
 }
@@ -531,7 +717,7 @@ const ACTIONS = {
     model.undo();
   },
   redo: () => { editor.cancel(); editor.sel.commit(); editor.sel.reset(); model.redo(); },
-  'select-all': () => { if (editor.tool !== 'select') editor.setTool('select'); editor.sel.selectAll(); },
+  'select-all': () => { view.selectLight(null); if (editor.tool !== 'select') editor.setTool('select'); editor.sel.selectAll(); },
   deselect: () => editor.sel.clear(),
   'sel-duplicate': () => editor.sel.duplicate(),
   'sel-delete': () => editor.sel.remove(),
@@ -604,7 +790,13 @@ window.addEventListener('keydown', (e) => {
 
   if (k === 'escape') {
     if (editor.state) return editor.cancel();
+    if (view.selectedLight != null) return view.selectLight(null);
     return editor.sel.clear();
+  }
+  if (view.selectedLight != null && !editor.state) {
+    const d = arrowDelta(e.key);
+    if (d) { e.preventDefault(); return editor.moveLightBy(d); }
+    if (k === 'delete' || k === 'backspace') { e.preventDefault(); return editor.removeSelectedLight(); }
   }
   if (editor.sel.active && !editor.state) {
     const d = arrowDelta(e.key);
@@ -612,6 +804,7 @@ window.addEventListener('keydown', (e) => {
     if (k === 'delete' || k === 'backspace') { e.preventDefault(); return editor.sel.remove(); }
     if (k === 'enter') return editor.sel.commit();
   }
+  if (k === 't' || e.key === '+') { e.preventDefault(); return addLight(); }
   const tool = TOOLS.find((t) => t.key.toLowerCase() === k);
   if (tool) return editor.setTool(tool.id);
   if (k === 'x' || k === 'y' || k === 'z') return toggleMirror(k);

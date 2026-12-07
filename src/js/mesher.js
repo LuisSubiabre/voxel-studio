@@ -21,9 +21,10 @@ for (let a = 0; a < 3; a++) {
  * @param key chunk key
  * @param colors Float32Array of linear rgb per palette index (3 * 256)
  * @param ao boolean
- * @returns {{positions:Float32Array, normals:Float32Array, colors:Float32Array, indices:Uint32Array}|null}
+ * @param glow optional Float32Array of emission (0..1) per palette index
+ * @returns {{positions:Float32Array, normals:Float32Array, colors:Float32Array, glow:Float32Array|null, indices:Uint32Array}|null}
  */
-export function buildChunk(model, key, colors, ao = true) {
+export function buildChunk(model, key, colors, ao = true, glow = null) {
   const all = model.renderLayers;
   const visible = all.filter((L) => L.visible && L.chunks.has(key));
   if (visible.length === 0) return null;
@@ -50,7 +51,8 @@ export function buildChunk(model, key, colors, ao = true) {
     }
   }
 
-  const pos = [], nor = [], col = [], idx = [];
+  const pos = [], nor = [], col = [], idx = [], glw = [];
+  let anyGlow = false;
   const p = [0, 0, 0];
   const aoV = [0, 0, 0, 0];
   let vert = 0;
@@ -62,6 +64,8 @@ export function buildChunk(model, key, colors, ao = true) {
         const v = buf[bi];
         if (!v) continue;
         const r = colors[v * 3], g = colors[v * 3 + 1], b = colors[v * 3 + 2];
+        const e = glow ? glow[v] : 0;
+        if (e > 0) anyGlow = true;
         p[0] = ox + x; p[1] = oy + y; p[2] = oz + z;
 
         for (let f = 0; f < 6; f++) {
@@ -87,8 +91,10 @@ export function buildChunk(model, key, colors, ao = true) {
             q[F.v] += cv;
             pos.push(q[0], q[1], q[2]);
             nor.push(F.normal[0], F.normal[1], F.normal[2]);
-            const k = AO_LEVELS[level];
+            // glowing voxels are lit from within: no ambient occlusion
+            const k = e > 0 ? 1 : AO_LEVELS[level];
             col.push(r * k, g * k, b * k);
+            glw.push(e);
           }
           if (aoV[0] + aoV[2] < aoV[1] + aoV[3]) {
             idx.push(vert, vert + 1, vert + 3, vert + 1, vert + 2, vert + 3);
@@ -106,6 +112,7 @@ export function buildChunk(model, key, colors, ao = true) {
     positions: new Float32Array(pos),
     normals: new Float32Array(nor),
     colors: new Float32Array(col),
+    glow: anyGlow ? new Float32Array(glw) : null,
     indices: new Uint32Array(idx)
   };
 }
